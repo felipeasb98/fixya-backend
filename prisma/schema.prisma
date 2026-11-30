@@ -18,6 +18,10 @@ model Usuario {
   emailVerificado  Boolean     @default(false)
   telefonoVerif    Boolean     @default(false)
   fcmToken         String?
+  intentosFallidos Int         @default(0)
+  bloqueadoAt      DateTime?
+  resetTokenHash   String?
+  resetTokenExp    DateTime?
   createdAt        DateTime    @default(now())
   updatedAt        DateTime    @updatedAt
 
@@ -55,6 +59,10 @@ model Tecnico {
   longitud            Float?
   ubicacionAt         DateTime?
   fcmToken            String?
+  intentosFallidos    Int       @default(0)
+  bloqueadoAt         DateTime?
+  resetTokenHash      String?
+  resetTokenExp       DateTime?
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 

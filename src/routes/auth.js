@@ -32,6 +32,17 @@ router.post('/login', [
   body('rol').isIn(['usuario', 'tecnico']).withMessage('Rol invalido'),
 ], authController.login);
 
+router.post('/olvide-password', [
+  emailVal,
+  body('rol').isIn(['usuario', 'tecnico']).withMessage('Rol invalido'),
+], authController.olvidePassword);
+
+router.post('/reset-password', [
+  body('token').isString().isLength({ min: 64, max: 64 }).withMessage('Enlace invalido'),
+  body('rol').isIn(['usuario', 'tecnico']).withMessage('Rol invalido'),
+  passVal,
+], authController.resetPassword);
+
 router.post('/refresh', authController.refresh);
 router.post('/logout', authenticate, authController.logout);
 router.get('/me', authenticate, authController.me);

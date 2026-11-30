@@ -1,12 +1,33 @@
 const prisma = require('../lib/prisma');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const { validationResult } = require('express-validator');
 
 const { generateTokens, verifyRefreshToken } = require('../utils/jwt');
 const { validarRut } = require('../utils/rut');
 const { AppError } = require('../utils/AppError');
+const { enviarEmailResetPassword } = require('../services/emailService');
 
+const MAX_INTENTOS_LOGIN = 5;
+const RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
+const CAMPOS_PRIVADOS = ['passwordHash', 'intentosFallidos', 'bloqueadoAt', 'resetTokenHash', 'resetTokenExp'];
 
+const modeloPorRol = (rol) => (rol === 'usuario' ? prisma.usuario : prisma.tecnico);
+const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
+
+// Genera un token de un solo uso (en la BD solo queda su hash) y manda el
+// email con el enlace. El enlace abre app.html, que detecta ?reset=.
+async function generarYEnviarReset(rol, entidad, porBloqueo) {
+  const token = crypto.randomBytes(32).toString('hex');
+  await modeloPorRol(rol).update({
+    where: { id: entidad.id },
+    data: { resetTokenHash: hashToken(token), resetTokenExp: new Date(Date.now() + RESET_TOKEN_TTL_MS) },
+  });
+
+  const frontendUrl = process.env.FRONTEND_APP_URL || 'https://felipeasb98.github.io/fixya-app';
+  const url = `${frontendUrl}/app.html?reset=${token}&rol=${rol}`;
+  await enviarEmailResetPassword({ to: entidad.email, nombre: entidad.nombre, url, porBloqueo });
+}
 
 exports.registroUsuario = async (req, res, next) => {
   try {
@@ -76,17 +97,86 @@ exports.login = async (req, res, next) => {
     }
 
     if (!entidad) throw new AppError('Credenciales incorrectas', 401);
-    const passwordOk = await bcrypt.compare(password, entidad.passwordHash);
-    if (!passwordOk) throw new AppError('Credenciales incorrectas', 401);
 
-    if (fcmToken) {
-      const model = rol === 'usuario' ? prisma.usuario : prisma.tecnico;
-      await model.update({ where: { id: entidad.id }, data: { fcmToken } });
+    const model = modeloPorRol(rol);
+    const MSG_BLOQUEADA = 'Tu cuenta está bloqueada por demasiados intentos fallidos. Te enviamos un email para crear una nueva contraseña.';
+    if (entidad.bloqueadoAt) throw new AppError(MSG_BLOQUEADA, 423);
+
+    const passwordOk = await bcrypt.compare(password, entidad.passwordHash);
+    if (!passwordOk) {
+      const act = await model.update({
+        where: { id: entidad.id },
+        data: { intentosFallidos: { increment: 1 } },
+      });
+      if (act.intentosFallidos >= MAX_INTENTOS_LOGIN) {
+        await model.update({ where: { id: entidad.id }, data: { bloqueadoAt: new Date() } });
+        try {
+          await generarYEnviarReset(rol, entidad, true);
+        } catch (e) {
+          console.error('[login] No se pudo enviar el email de reset:', e.message);
+        }
+        throw new AppError(MSG_BLOQUEADA, 423);
+      }
+      throw new AppError('Credenciales incorrectas', 401);
     }
 
+    const data = {};
+    if (entidad.intentosFallidos > 0) data.intentosFallidos = 0;
+    if (fcmToken) data.fcmToken = fcmToken;
+    if (Object.keys(data).length) await model.update({ where: { id: entidad.id }, data });
+
     const tokens = generateTokens({ id: entidad.id, rol });
-    const { passwordHash, ...perfil } = entidad;
+    const perfil = { ...entidad };
+    CAMPOS_PRIVADOS.forEach(c => delete perfil[c]);
     res.json({ message: 'Login exitoso', rol, perfil, ...tokens });
+  } catch (err) { next(err); }
+};
+
+// Siempre responde lo mismo, exista o no la cuenta — así no se puede
+// usar este endpoint para averiguar qué emails están registrados.
+exports.olvidePassword = async (req, res, next) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return res.status(422).json({ errors: errors.array() });
+
+    const { email, rol } = req.body;
+    const entidad = await modeloPorRol(rol).findUnique({ where: { email } });
+    if (entidad) {
+      try {
+        await generarYEnviarReset(rol, entidad, false);
+      } catch (e) {
+        console.error('[olvidePassword] No se pudo enviar el email de reset:', e.message);
+      }
+    }
+
+    res.json({ message: 'Si el email está registrado, te enviamos un enlace para crear una nueva contraseña.' });
+  } catch (err) { next(err); }
+};
+
+exports.resetPassword = async (req, res, next) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return res.status(422).json({ errors: errors.array() });
+
+    const { token, rol, password } = req.body;
+    const model = modeloPorRol(rol);
+    const entidad = await model.findFirst({
+      where: { resetTokenHash: hashToken(token), resetTokenExp: { gt: new Date() } },
+    });
+    if (!entidad) throw new AppError('El enlace es inválido o ya venció. Solicita uno nuevo.', 400);
+
+    await model.update({
+      where: { id: entidad.id },
+      data: {
+        passwordHash: await bcrypt.hash(password, 12),
+        intentosFallidos: 0,
+        bloqueadoAt: null,
+        resetTokenHash: null,
+        resetTokenExp: null,
+      },
+    });
+
+    res.json({ message: 'Contraseña actualizada. Ya puedes iniciar sesión.' });
   } catch (err) { next(err); }
 };
 
