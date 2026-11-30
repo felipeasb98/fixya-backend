@@ -6,6 +6,9 @@ const { generateTokens } = require('../utils/jwt');
 const { AppError } = require('../utils/AppError');
 const { aplicarDecisionTarifa, aplicarResolucionDisputa } = require('./solicitudesController');
 
+const MAX_INTENTOS_LOGIN = 5;
+const MSG_SOPORTE_BLOQUEADA = 'Tu cuenta de soporte está bloqueada por demasiados intentos fallidos. Pide a un administrador que la desbloquee.';
+
 // ─────────────────────────────────────────────
 // Bootstrap — crea la primera cuenta admin (chicken/egg:
 // no hay self-registro y crearCuenta ya requiere un admin
@@ -46,9 +49,23 @@ exports.login = async (req, res, next) => {
     const { email, password } = req.body;
     const cuenta = await prisma.soporte.findUnique({ where: { email } });
     if (!cuenta || !cuenta.activo) throw new AppError('Credenciales incorrectas', 401);
+    if (cuenta.bloqueadoAt) throw new AppError(MSG_SOPORTE_BLOQUEADA, 423);
 
     const passwordOk = await bcrypt.compare(password, cuenta.passwordHash);
-    if (!passwordOk) throw new AppError('Credenciales incorrectas', 401);
+    if (!passwordOk) {
+      const act = await prisma.soporte.update({
+        where: { id: cuenta.id },
+        data: { intentosFallidos: { increment: 1 } },
+      });
+      if (act.intentosFallidos >= MAX_INTENTOS_LOGIN) {
+        await prisma.soporte.update({ where: { id: cuenta.id }, data: { bloqueadoAt: new Date() } });
+        throw new AppError(MSG_SOPORTE_BLOQUEADA, 423);
+      }
+      throw new AppError('Credenciales incorrectas', 401);
+    }
+    if (cuenta.intentosFallidos > 0) {
+      await prisma.soporte.update({ where: { id: cuenta.id }, data: { intentosFallidos: 0 } });
+    }
 
     const tokens = generateTokens({ id: cuenta.id, rol: 'soporte', esAdmin: cuenta.esAdmin, nombre: cuenta.nombre });
     res.json({
@@ -85,9 +102,40 @@ exports.listarCuentas = async (_req, res, next) => {
   try {
     const cuentas = await prisma.soporte.findMany({
       orderBy: { createdAt: 'asc' },
-      select: { id: true, nombre: true, email: true, esAdmin: true, activo: true, createdAt: true },
+      select: { id: true, nombre: true, email: true, esAdmin: true, activo: true, bloqueadoAt: true, createdAt: true },
     });
     res.json({ cuentas });
+  } catch (err) { next(err); }
+};
+
+exports.desbloquearCuenta = async (req, res, next) => {
+  try {
+    const cuenta = await prisma.soporte.update({
+      where: { id: req.params.id },
+      data: { intentosFallidos: 0, bloqueadoAt: null },
+      select: { id: true, nombre: true, email: true, bloqueadoAt: true },
+    });
+    res.json({ message: 'Cuenta desbloqueada', cuenta });
+  } catch (err) { next(err); }
+};
+
+// Desbloqueo de emergencia, para cuando el bloqueado es el único admin
+// (nadie más puede entrar al panel a desbloquearlo). Mismo patrón que
+// bootstrapAdmin: protegido con ADMIN_KEY, uso manual vía PowerShell.
+exports.desbloquearEmergencia = async (req, res, next) => {
+  try {
+    const adminKey = req.headers['x-admin-key'];
+    if (!adminKey || !process.env.ADMIN_KEY || adminKey !== process.env.ADMIN_KEY) {
+      throw new AppError('No autorizado', 403);
+    }
+    const { email } = req.body;
+    if (!email) throw new AppError('email es requerido', 422);
+
+    const existe = await prisma.soporte.findUnique({ where: { email } });
+    if (!existe) throw new AppError('Cuenta de soporte no encontrada', 404);
+
+    await prisma.soporte.update({ where: { email }, data: { intentosFallidos: 0, bloqueadoAt: null } });
+    res.json({ message: 'Cuenta desbloqueada', email });
   } catch (err) { next(err); }
 };
 

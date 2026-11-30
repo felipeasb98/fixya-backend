@@ -263,6 +263,8 @@ model Soporte {
   passwordHash String
   esAdmin      Boolean  @default(false)
   activo       Boolean  @default(true)
+  intentosFallidos Int       @default(0)
+  bloqueadoAt      DateTime?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 

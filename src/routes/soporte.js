@@ -20,6 +20,7 @@ router.post('/login', [
 ], soporteController.login);
 
 router.post('/_bootstrap_admin', soporteController.bootstrapAdmin);
+router.post('/_desbloquear', soporteController.desbloquearEmergencia);
 
 router.use(authenticate, soloRol('soporte'));
 
@@ -49,5 +50,6 @@ router.post('/cuentas', soloAdmin, [
   passVal,
 ], soporteController.crearCuenta);
 router.patch('/cuentas/:id', soloAdmin, soporteController.actualizarCuenta);
+router.patch('/cuentas/:id/desbloquear', soloAdmin, soporteController.desbloquearCuenta);
 
 module.exports = router;
