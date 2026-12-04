@@ -5,6 +5,7 @@ const { AppError } = require('../utils/AppError');
 const { generarCodigo } = require('../utils/helpers');
 const { notificarTecnicos, notificarUsuario, notificarTecnico } = require('../services/notificacionService');
 const { calcularDistanciaKm } = require('../utils/geo');
+const { ocultarDatosCliente } = require('../utils/direccion');
 const { crearTicketAjusteTarifa } = require('../services/ticketingProvider');
 const { reembolsar } = require('../services/flowService');
 
@@ -137,7 +138,7 @@ exports.disponibles = async (req, res, next) => {
       },
     });
 
-    // Filtrar por distancia si el técnico tiene GPS
+    // Filtrar por distancia si el técnico manda su GPS
     let resultado = solicitudes;
     if (lat && lng) {
       resultado = solicitudes.filter(s => {
@@ -147,14 +148,21 @@ exports.disponibles = async (req, res, next) => {
           s.latitud, s.longitud
         );
         return dist <= parseInt(radio);
-      }).map(s => ({
-        ...s,
-        distanciaKm: (lat && lng && s.latitud && s.longitud)
-          ? calcularDistanciaKm(parseFloat(lat), parseFloat(lng), s.latitud, s.longitud)
-          : null,
-        yaPostulado: s.postulaciones.length > 0,
-      }));
+      });
     }
+
+    // La distancia se calcula aquí con las coordenadas exactas (GPS enviado o
+    // última ubicación guardada del técnico); al técnico solo le llegan la
+    // dirección por rango y coordenadas aproximadas hasta que el cliente pague.
+    const oLat = lat && lng ? parseFloat(lat) : tecnico.latitud;
+    const oLng = lat && lng ? parseFloat(lng) : tecnico.longitud;
+    resultado = resultado.map(s => ({
+      ...ocultarDatosCliente(s),
+      distanciaKm: (oLat != null && oLng != null && s.latitud && s.longitud)
+        ? calcularDistanciaKm(oLat, oLng, s.latitud, s.longitud)
+        : null,
+      yaPostulado: s.postulaciones.length > 0,
+    }));
 
     res.json({ solicitudes: resultado });
   } catch (err) {
@@ -223,6 +231,15 @@ exports.obtener = async (req, res, next) => {
 
     if (!esCliente && !esTecnico && !esPostulante) {
       throw new AppError('Sin acceso a esta solicitud', 403);
+    }
+
+    // El técnico recibe la dirección exacta y el teléfono del cliente solo si
+    // está asignado y el pago ya entró (escrowAt se fija al confirmarse el pago).
+    if (rol === 'tecnico') {
+      const pagado = solicitud.pagos.some(p => p.escrowAt);
+      if (!(esTecnico && pagado)) {
+        return res.json({ solicitud: ocultarDatosCliente(solicitud) });
+      }
     }
 
     res.json({ solicitud });

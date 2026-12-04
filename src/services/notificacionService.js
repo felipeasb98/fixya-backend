@@ -5,6 +5,7 @@ const {
   emitirAUsuario,
   emitirATecnicosDisponibles,
 } = require('./socketService');
+const { direccionAproximada, coordAproximada } = require('../utils/direccion');
 
 
 
@@ -34,13 +35,16 @@ async function notificarTecnicos(io, solicitud) {
     trabajo: solicitud.trabajo,
     urgencia: solicitud.urgencia,
     comuna: solicitud.comuna,
-    direccion: solicitud.direccion,
+    // Antes del pago el técnico solo ve la calle con rango de numeración
+    // y coordenadas aproximadas (ver utils/direccion.js).
+    direccion: direccionAproximada(solicitud.direccion, solicitud.comuna),
+    direccionAproximada: true,
     totalEstimado: solicitud.totalEstimado,
     moBase: solicitud.moBase,
     matEstimado: solicitud.matEstimado,
     rubro: solicitud.rubro?.nombre || '',
-    latitud: solicitud.latitud,
-    longitud: solicitud.longitud,
+    latitud: coordAproximada(solicitud.latitud),
+    longitud: coordAproximada(solicitud.longitud),
     descripcion: solicitud.descripcion || '',
     fotosProblema: solicitud.fotosProblema || [],
   });
