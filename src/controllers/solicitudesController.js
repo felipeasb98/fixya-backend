@@ -171,6 +171,39 @@ exports.disponibles = async (req, res, next) => {
 };
 
 // ─────────────────────────────────────────────
+// Mis trabajos (técnico): los asignados que aún no termina — agendados,
+// por iniciar (pagados o esperando pago) y en curso. Permite tener trabajos
+// agendados pendientes y a la vez tomar trabajos urgentes.
+// ─────────────────────────────────────────────
+exports.misTrabajos = async (req, res, next) => {
+  try {
+    const solicitudes = await prisma.solicitud.findMany({
+      where: {
+        tecnicoId: req.user.id,
+        estado: { in: ['CONFIRMADO', 'EN_CAMINO', 'EN_TRABAJO'] },
+      },
+      orderBy: [{ fechaAgendada: 'asc' }, { createdAt: 'asc' }],
+      include: {
+        rubro: true,
+        usuario: { select: { nombre: true, telefono: true } },
+        pagos: { select: { tipo: true, estado: true, escrowAt: true } },
+      },
+    });
+
+    // Igual que en obtener(): la dirección exacta y el teléfono solo si el
+    // pago ya entró (escrowAt se fija al confirmarse el pago).
+    const trabajos = solicitudes.map(s => {
+      const pagado = s.pagos.some(p => p.escrowAt);
+      return { ...(pagado ? s : ocultarDatosCliente(s)), pagado };
+    });
+
+    res.json({ trabajos });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// ─────────────────────────────────────────────
 // Obtener una solicitud por ID
 // ─────────────────────────────────────────────
 exports.obtener = async (req, res, next) => {

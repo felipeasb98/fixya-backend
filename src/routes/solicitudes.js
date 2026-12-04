@@ -14,6 +14,7 @@ router.post('/', authenticate, soloRol('usuario'), [
 
 router.get('/mis-solicitudes', authenticate, soloRol('usuario'), ctrl.misSolicitudes);
 router.get('/disponibles', authenticate, soloRol('tecnico'), ctrl.disponibles);
+router.get('/mis-trabajos', authenticate, soloRol('tecnico'), ctrl.misTrabajos);
 router.get('/:id', authenticate, ctrl.obtener);
 
 router.post('/:id/elegir-tecnico', authenticate, soloRol('usuario'), [

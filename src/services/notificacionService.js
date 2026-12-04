@@ -47,6 +47,9 @@ async function notificarTecnicos(io, solicitud) {
     longitud: coordAproximada(solicitud.longitud),
     descripcion: solicitud.descripcion || '',
     fotosProblema: solicitud.fotosProblema || [],
+    agendado: !!solicitud.agendado,
+    fechaAgendada: solicitud.fechaAgendada || null,
+    bloqueHorario: solicitud.bloqueHorario || null,
   });
 
   // Guardar notificación en BD para cada técnico
