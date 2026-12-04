@@ -6,7 +6,7 @@ const prisma = require('../lib/prisma');
 const { authenticate } = require('../middlewares/authenticate');
 const { soloRol } = require('../middlewares/soloRol');
 const { AppError } = require('../utils/AppError');
-const { calcularComision } = require('../utils/helpers');
+const { desglosarPagoCliente } = require('../utils/helpers');
 const { notificarTecnico } = require('../services/notificacionService');
 const { crearPago, confirmarPago, reembolsar } = require('../services/flowService');
 
@@ -40,9 +40,9 @@ router.post('/iniciar', authenticate, soloRol('usuario'), [
     }
 
     const monto       = solicitud.totalFinal || solicitud.totalEstimado;
+    // El cliente paga valor × 1.10: el técnico recibe el valor, FixYa el 10%
     const comisionPct = solicitud.tecnico?.comisionPct || 10;
-    const comisionMonto = calcularComision(monto, comisionPct);
-    const montoTecnico  = monto - comisionMonto;
+    const { alTecnico: montoTecnico, comision: comisionMonto } = desglosarPagoCliente(monto, comisionPct);
 
     // Crear o actualizar registro de pago
     const pago = pagoExistente
@@ -134,8 +134,7 @@ router.post('/adicional/iniciar', authenticate, soloRol('usuario'), [
     }
 
     const comisionPct   = solicitud.tecnico?.comisionPct || 10;
-    const comisionMonto = calcularComision(montoAdicional, comisionPct);
-    const montoTecnico  = montoAdicional - comisionMonto;
+    const { alTecnico: montoTecnico, comision: comisionMonto } = desglosarPagoCliente(montoAdicional, comisionPct);
 
     const pago = pagoAdicionalExistente
       ? await prisma.pago.update({

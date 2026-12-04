@@ -710,8 +710,9 @@ exports.solicitarModTarifa = async (req, res, next) => {
       where: { id: req.user.id },
       select: { nombre: true, comisionPct: true },
     });
-    const nuevaComision = (moModificada * tecnico.comisionPct) / 100;
-    const nuevoTotal = moModificada + (solicitud.matEstimado || 0) + nuevaComision;
+    // Mismo criterio que la cotización: lo que paga el cliente es el valor del
+    // trabajo (M.O. + materiales) × (1 + comisión). Ver desglosarPagoCliente.
+    const nuevoTotal = Math.round((moModificada + (solicitud.matEstimado || 0)) * (1 + tecnico.comisionPct / 100));
 
     // Si el nuevo monto sube 30% o más respecto al trabajo original
     // (M.O. + materiales, sin comisión), requiere validación humana de
@@ -871,8 +872,7 @@ exports.debugCrearCasoModTarifa = async (req, res, next) => {
     const moBase = 25000;
     const matEstimado = 5000;
     const moModificada = 45000; // +50% sobre moBase+matEstimado → dispara pendiente_revision
-    const nuevaComision = (moModificada * tecnico.comisionPct) / 100;
-    const totalFinal = moModificada + matEstimado + nuevaComision;
+    const totalFinal = Math.round((moModificada + matEstimado) * (1 + tecnico.comisionPct / 100));
 
     const solicitud = await prisma.solicitud.create({
       data: {
@@ -924,7 +924,8 @@ exports.debugCrearCasoDisputa = async (req, res, next) => {
 
     const moBase = 25000;
     const matEstimado = 5000;
-    const comisionMonto = (moBase * tecnico.comisionPct) / 100;
+    // Cliente paga (M.O. + materiales) × (1 + comisión); el técnico recibe M.O. + materiales
+    const comisionMonto = Math.round(((moBase + matEstimado) * tecnico.comisionPct) / 100);
     const monto = moBase + matEstimado + comisionMonto;
 
     const solicitud = await prisma.solicitud.create({

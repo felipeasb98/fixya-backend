@@ -16,4 +16,14 @@ function calcularComision(monto, pct) {
   return Math.round((monto * pct) / 100);
 }
 
-module.exports = { generarCodigo, formatPrecio, calcularComision };
+// ── Desglosar lo que paga el cliente ───────────────────────────
+// Regla de FixYa: el valor del trabajo es lo que cobra el técnico, y el
+// cliente paga ese valor × (1 + pct/100). La comisión es ese recargo.
+// Ej. valor $20.000, pct 10 → cliente $22.000, técnico $20.000, FixYa $2.000.
+// (Misma fórmula que montoNetoTecnico() en app.html.)
+function desglosarPagoCliente(montoCliente, pct) {
+  const alTecnico = Math.round(montoCliente / (1 + pct / 100));
+  return { alTecnico, comision: montoCliente - alTecnico };
+}
+
+module.exports = { generarCodigo, formatPrecio, calcularComision, desglosarPagoCliente };
