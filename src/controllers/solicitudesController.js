@@ -370,9 +370,18 @@ exports.inicioTrabajo = async (req, res, next) => {
     const solicitud = await getSolicitudTecnico(req.params.id, req.user.id);
     if (solicitud.estado !== 'EN_CAMINO') throw new AppError('Estado inválido', 409);
 
+    // Foto de los materiales que trajo el técnico: se guarda en fotosTrabajo y
+    // va en el aviso, para que el cliente la vea en su teléfono y los verifique.
+    // (Antes no se enviaba: solo quedaba en el teléfono del técnico.)
+    const [fotoMateriales] = limpiarUrlsFotos([req.body?.fotoMateriales], 1);
+
     const actualizada = await prisma.solicitud.update({
       where: { id: solicitud.id },
-      data: { estado: 'EN_TRABAJO', trabajoInicioAt: new Date() },
+      data: {
+        estado: 'EN_TRABAJO',
+        trabajoInicioAt: new Date(),
+        ...(fotoMateriales ? { fotosTrabajo: { push: fotoMateriales } } : {}),
+      },
     });
 
     await notificarUsuario(req.io, solicitud.usuarioId, {
@@ -380,6 +389,7 @@ exports.inicioTrabajo = async (req, res, next) => {
       titulo: 'Trabajo iniciado 🔧',
       cuerpo: `El técnico comenzó con "${solicitud.trabajo}"`,
       solicitudId: solicitud.id,
+      fotoMateriales: fotoMateriales || null,
     });
 
     res.json({ message: 'Trabajo iniciado', solicitud: actualizada });
@@ -403,7 +413,7 @@ exports.trabajoTerminado = async (req, res, next) => {
       data: {
         estado: 'ESPERANDO_CONF',
         trabajoFinAt: new Date(),
-        fotosCierre: fotosCierre || [],
+        fotosCierre: limpiarUrlsFotos(fotosCierre),
       },
     });
 
@@ -430,7 +440,7 @@ exports.actualizarFotosCierre = async (req, res, next) => {
 
     const actualizada = await prisma.solicitud.update({
       where: { id: solicitud.id },
-      data: { fotosCierre: Array.isArray(fotosCierre) ? fotosCierre : [] },
+      data: { fotosCierre: limpiarUrlsFotos(fotosCierre) },
     });
 
     res.json({ message: 'Fotos de cierre guardadas', solicitud: actualizada });
