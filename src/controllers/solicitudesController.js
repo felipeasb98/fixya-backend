@@ -343,6 +343,14 @@ exports.enCamino = async (req, res, next) => {
     const solicitud = await getSolicitudTecnico(req.params.id, req.user.id);
     if (solicitud.estado !== 'CONFIRMADO') throw new AppError('Estado inválido para esta acción', 409);
 
+    // El técnico sale recién con el pago en escrow (la app ya lo respeta; esto
+    // evita que alguien lo salte llamando directo a la API).
+    const pagado = await prisma.pago.findFirst({
+      where: { solicitudId: solicitud.id, tipo: 'inicial', escrowAt: { not: null } },
+      select: { id: true },
+    });
+    if (!pagado) throw new AppError('El cliente aún no paga este trabajo', 409);
+
     const actualizada = await prisma.solicitud.update({
       where: { id: solicitud.id },
       data: { estado: 'EN_CAMINO', tecnicoEnCaminoAt: new Date() },
