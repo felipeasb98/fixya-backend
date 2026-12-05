@@ -2,7 +2,7 @@ const prisma = require('../lib/prisma');
 const { validationResult } = require('express-validator');
 
 const { AppError } = require('../utils/AppError');
-const { generarCodigo } = require('../utils/helpers');
+const { generarCodigo, limpiarUrlsFotos } = require('../utils/helpers');
 const { notificarTecnicos, notificarUsuario, notificarTecnico } = require('../services/notificacionService');
 const { calcularDistanciaKm } = require('../utils/geo');
 const { ocultarDatosCliente } = require('../utils/direccion');
@@ -50,7 +50,7 @@ exports.crear = async (req, res, next) => {
         agendado: agendado || false,
         fechaAgendada: fechaAgendada ? new Date(fechaAgendada) : null,
         bloqueHorario,
-        fotosProblema: fotosProblema || [],
+        fotosProblema: limpiarUrlsFotos(fotosProblema),
       },
       include: {
         usuario: { select: { nombre: true, telefono: true } },

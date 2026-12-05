@@ -26,4 +26,14 @@ function desglosarPagoCliente(montoCliente, pct) {
   return { alTecnico, comision: montoCliente - alTecnico };
 }
 
-module.exports = { generarCodigo, formatPrecio, calcularComision, desglosarPagoCliente };
+// ── Limpiar lista de fotos ─────────────────────────────────────
+// Solo URLs http(s) cortas (las de /api/fotos/:id), máximo `max`: evita
+// guardar base64 de varios MB o texto arbitrario en la solicitud.
+function limpiarUrlsFotos(lista, max = 4) {
+  if (!Array.isArray(lista)) return [];
+  return lista
+    .filter(u => typeof u === 'string' && u.length <= 500 && /^https?:\/\//i.test(u))
+    .slice(0, max);
+}
+
+module.exports = { generarCodigo, formatPrecio, calcularComision, desglosarPagoCliente, limpiarUrlsFotos };

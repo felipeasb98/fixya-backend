@@ -256,6 +256,23 @@ model Notificacion {
   @@map("notificaciones")
 }
 
+// Fotos subidas por clientes y técnicos (problema, materiales, cierre,
+// disputas). Se guardan en Postgres y se sirven en GET /api/fotos/:id.
+// El id es aleatorio (48 hex) e imposible de adivinar: solo lo conoce quien
+// recibe la URL (cliente, técnico del trabajo y soporte).
+model Foto {
+  id           String   @id
+  mime         String
+  datos        Bytes
+  tamano       Int
+  tipo         String   @default("misc")
+  subidoPorId  String
+  subidoPorRol String
+  createdAt    DateTime @default(now())
+
+  @@map("fotos")
+}
+
 model Soporte {
   id           String   @id @default(uuid())
   nombre       String

@@ -22,6 +22,7 @@ const notificacionesRoutes = require('./routes/notificaciones');
 const uploadRoutes = require('./routes/upload');
 const rubrosRoutes = require('./routes/rubros');
 const soporteRoutes = require('./routes/soporte');
+const fotosRoutes = require('./routes/fotos');
 
 const app = express();
 const server = http.createServer(app);
@@ -50,6 +51,9 @@ app.use((req, _res, next) => { req.io = io; next(); });
 app.use('/api/auth', rateLimiter({ max: 10, windowMs: 15 * 60 * 1000 }));
 app.use('/api/soporte/login', rateLimiter({ max: 10, windowMs: 15 * 60 * 1000 }));
 app.use('/api/pagos/iniciar', rateLimiter({ max: 15, windowMs: 15 * 60 * 1000 }));
+// Fotos: antes del límite general — una pantalla con varias fotos (o soporte
+// revisando disputas) no debe gastar el cupo de 200 consultas del usuario.
+app.use('/api/fotos', rateLimiter({ max: 1000, windowMs: 15 * 60 * 1000 }), fotosRoutes);
 app.use('/api', rateLimiter({ max: 200, windowMs: 15 * 60 * 1000 }));
 
 app.use('/api/auth', authRoutes);
