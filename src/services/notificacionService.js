@@ -141,6 +141,11 @@ async function notificarTecnico(io, tecnicoId, payload) {
 // ─────────────────────────────────────────────
 // Firebase FCM — envío de push notification
 // ─────────────────────────────────────────────
+// Al tocar la notificación en el navegador se abre la app
+const APP_URL = process.env.FRONTEND_APP_URL || 'https://felipeasb98.github.io/fixya-app/app.html';
+// Códigos de FCM que significan "ese teléfono ya no existe / desinstaló / bloqueó"
+const TOKENS_INVALIDOS = ['messaging/registration-token-not-registered', 'messaging/invalid-registration-token'];
+
 async function enviarPush(token, { title, body, data = {} }) {
   if (!token) return;
   try {
@@ -153,9 +158,18 @@ async function enviarPush(token, { title, body, data = {} }) {
       data: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, String(v)])),
       android: { priority: 'high' },
       apns: { payload: { aps: { sound: 'default', badge: 1 } } },
+      webpush: { fcmOptions: { link: APP_URL }, headers: { Urgency: 'high' } },
     });
   } catch (err) {
-    console.error('[FCM] Error enviando push:', err.message);
+    console.error('[FCM] Error enviando push:', err.code || '', err.message);
+    // Token muerto: borrarlo para no seguir intentando (el teléfono se
+    // registra de nuevo la próxima vez que abra la app)
+    if (TOKENS_INVALIDOS.includes(err.code)) {
+      await Promise.allSettled([
+        prisma.usuario.updateMany({ where: { fcmToken: token }, data: { fcmToken: null } }),
+        prisma.tecnico.updateMany({ where: { fcmToken: token }, data: { fcmToken: null } }),
+      ]);
+    }
   }
 }
 
