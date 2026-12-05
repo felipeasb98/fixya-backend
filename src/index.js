@@ -48,7 +48,13 @@ app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 app.use((req, _res, next) => { req.io = io; next(); });
 
-app.use('/api/auth', rateLimiter({ max: 10, windowMs: 15 * 60 * 1000 }));
+// Límite estricto solo para login / registro / recuperar contraseña. Renovar
+// la sesión (/refresh), /me y /logout quedan con el límite general: si el
+// refresh se bloquea, la app cierra la sesión del usuario, y en redes móviles
+// muchos usuarios comparten la misma IP.
+const limiteAuth = rateLimiter({ max: 10, windowMs: 15 * 60 * 1000 });
+const RUTAS_SESION = ['/refresh', '/me', '/logout'];
+app.use('/api/auth', (req, res, next) => (RUTAS_SESION.includes(req.path) ? next() : limiteAuth(req, res, next)));
 app.use('/api/soporte/login', rateLimiter({ max: 10, windowMs: 15 * 60 * 1000 }));
 app.use('/api/pagos/iniciar', rateLimiter({ max: 15, windowMs: 15 * 60 * 1000 }));
 // Fotos: antes del límite general — una pantalla con varias fotos (o soporte

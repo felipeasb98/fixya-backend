@@ -3,7 +3,9 @@ const jwt = require('jsonwebtoken');
 const ACCESS_SECRET  = process.env.JWT_SECRET;
 const REFRESH_SECRET = process.env.JWT_SECRET + '_refresh';
 const ACCESS_EXPIRES  = process.env.JWT_EXPIRES_IN  || '7d';
-const REFRESH_EXPIRES = process.env.JWT_REFRESH_EXPIRES_IN || '30d';
+// Se renueva en cada uso (ver authController.refresh): un usuario activo nunca
+// tiene que volver a ingresar; solo si no abre la app en este plazo.
+const REFRESH_EXPIRES = process.env.JWT_REFRESH_EXPIRES_IN || '90d';
 
 function generateTokens(payload) {
   const accessToken = jwt.sign(payload, ACCESS_SECRET, { expiresIn: ACCESS_EXPIRES });
