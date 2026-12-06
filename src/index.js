@@ -23,6 +23,7 @@ const uploadRoutes = require('./routes/upload');
 const rubrosRoutes = require('./routes/rubros');
 const soporteRoutes = require('./routes/soporte');
 const fotosRoutes = require('./routes/fotos');
+const ticketsRoutes = require('./routes/tickets');
 
 const app = express();
 const server = http.createServer(app);
@@ -73,6 +74,7 @@ app.use('/api/notificaciones', notificacionesRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/rubros', rubrosRoutes); // público — sin autenticación
 app.use('/api/soporte', soporteRoutes);
+app.use('/api/soporte-tickets', ticketsRoutes);
 
 app.get('/health', (_req, res) => {
   res.json({ status: 'ok', env: process.env.NODE_ENV, timestamp: new Date().toISOString() });

@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { body } = require('express-validator');
 const soporteController = require('../controllers/soporteController');
+const ticketsController = require('../controllers/ticketsController');
 const { authenticate } = require('../middlewares/authenticate');
 const { soloRol } = require('../middlewares/soloRol');
 const { AppError } = require('../utils/AppError');
@@ -36,6 +37,14 @@ router.patch('/disputas/:id/resolver', [
   body('resolucion').isIn(['liberar', 'reembolso_total', 'reembolso_parcial']).withMessage('resolución inválida'),
   body('montoReembolso').optional().isFloat({ min: 1 }),
 ], soporteController.resolverDisputa);
+
+// Consultas de clientes y técnicos (mensajes dentro de la app)
+router.get('/tickets', ticketsController.soporteListar);
+router.get('/tickets/:id', ticketsController.soporteObtener);
+router.post('/tickets/:id/responder', [
+  body('mensaje').trim().isLength({ min: 2, max: ticketsController.MAX_TEXTO }).withMessage('Escribe la respuesta'),
+], ticketsController.soporteResponder);
+router.patch('/tickets/:id/cerrar', ticketsController.soporteCerrar);
 
 router.get('/solicitudes', soporteController.listarSolicitudes);
 router.get('/solicitudes/:id', soporteController.obtenerSolicitud);

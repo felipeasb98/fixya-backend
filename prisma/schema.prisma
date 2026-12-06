@@ -273,6 +273,41 @@ model Foto {
   @@map("fotos")
 }
 
+// Consultas de clientes y técnicos a soporte (mensajes dentro de la app).
+// estado: abierto (esperando a soporte) · respondido · cerrado.
+model TicketSoporte {
+  id              String            @id @default(uuid())
+  codigo          String            @unique
+  autorId         String
+  autorRol        String            // 'usuario' | 'tecnico'
+  autorNombre     String
+  solicitudId     String?
+  asunto          String
+  estado          String            @default("abierto")
+  asignadoAId     String?
+  asignadoANombre String?
+  noLeidoAutor    Boolean           @default(false) // soporte respondió y el autor aún no lo ve
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  mensajes        MensajeSoporte[]
+
+  @@index([autorId])
+  @@map("tickets_soporte")
+}
+
+model MensajeSoporte {
+  id          String        @id @default(uuid())
+  ticketId    String
+  ticket      TicketSoporte @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  autorTipo   String        // 'usuario' | 'tecnico' | 'soporte'
+  autorNombre String
+  texto       String
+  createdAt   DateTime      @default(now())
+
+  @@index([ticketId])
+  @@map("mensajes_soporte")
+}
+
 model Soporte {
   id           String   @id @default(uuid())
   nombre       String

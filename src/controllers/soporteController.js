@@ -372,11 +372,11 @@ exports.listarUsuarios = async (_req, res, next) => {
 // ─────────────────────────────────────────────
 // Dashboard — números rápidos
 // ─────────────────────────────────────────────
-exports.dashboard = async (_req, res, next) => {
+exports.dashboard = async (req, res, next) => {
   try {
     const [
       solicitudesActivas, tecnicosActivos, usuariosTotal,
-      tarifasPendientes, disputasPendientes, pagosEnEscrow,
+      tarifasPendientes, disputasPendientes, pagosEnEscrow, mensajesPendientes,
     ] = await Promise.all([
       prisma.solicitud.count({ where: { estado: { notIn: ['COMPLETADO', 'CANCELADO'] } } }),
       prisma.tecnico.count({ where: { activo: true } }),
@@ -384,8 +384,10 @@ exports.dashboard = async (_req, res, next) => {
       prisma.solicitud.count({ where: { modTarifaEstado: 'pendiente_revision' } }),
       prisma.solicitud.count({ where: { disputaEstado: 'abierta' } }),
       prisma.pago.count({ where: { estado: 'EN_ESCROW' } }),
+      // Consultas esperando respuesta (un agente solo cuenta las asignadas a él)
+      prisma.ticketSoporte.count({ where: { estado: 'abierto', ...(req.user.esAdmin ? {} : { asignadoAId: req.user.id }) } }),
     ]);
 
-    res.json({ solicitudesActivas, tecnicosActivos, usuariosTotal, tarifasPendientes, disputasPendientes, pagosEnEscrow });
+    res.json({ solicitudesActivas, tecnicosActivos, usuariosTotal, tarifasPendientes, disputasPendientes, pagosEnEscrow, mensajesPendientes });
   } catch (err) { next(err); }
 };
