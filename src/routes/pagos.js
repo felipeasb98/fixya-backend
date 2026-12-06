@@ -176,7 +176,10 @@ router.post('/adicional/iniciar', authenticate, soloRol('usuario'), [
       urlPago,
       monto: montoAdicional,
       desglose: {
-        manoDeObra: montoAdicional,
+        // M.O. = lo que recibe el técnico; la diferencia hasta el total es la
+        // comisión (la app la muestra como "Gastos operativos"). Antes se
+        // mostraba el total completo como M.O. y $0 de gastos.
+        manoDeObra: montoTecnico,
         materiales: 0,
         comision:   comisionMonto,
         total:      montoAdicional,
