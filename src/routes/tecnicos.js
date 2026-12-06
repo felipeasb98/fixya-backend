@@ -9,6 +9,7 @@ const { soloRol } = require('../middlewares/soloRol');
 const { AppError } = require('../utils/AppError');
 const { cifrar, descifrar, estaCifrado } = require('../utils/cifrado');
 const { normalizarTelefono, esUrlFotoPropia } = require('../utils/helpers');
+const { estadoSec } = require('../utils/sec');
 const { BANCOS, TIPOS_CUENTA, soloDigitos } = require('../utils/cuentas');
 
 // Cuenta bancaria para la app: nunca el número completo, solo los últimos 4
@@ -29,6 +30,7 @@ router.get('/perfil', authenticate, soloRol('tecnico'), async (req, res, next) =
         activo: true, disponible: true, ratingPromedio: true, totalRatings: true,
         trabajosCompletados: true, comisionPct: true, plan: true,
         secCertificado: true, secVerificado: true, secVencimiento: true,
+        secDocUrl: true, secEstado: true, secNumero: true, secMotivoRechazo: true, secRevisadoAt: true,
         banco: true, tipoCuenta: true, numeroCuenta: true, emailBanco: true,
         rubros: { include: { rubro: true } },
         createdAt: true,
@@ -42,8 +44,52 @@ router.get('/perfil', authenticate, soloRol('tecnico'), async (req, res, next) =
       await prisma.tecnico.update({ where: { id: t.id }, data: { numeroCuenta: t.numeroCuenta } });
     }
 
-    const { banco, tipoCuenta, numeroCuenta, emailBanco, ...resto } = t;
-    res.json({ tecnico: { ...resto, cuentaBancaria: cuentaParaApp({ banco, tipoCuenta, numeroCuenta, emailBanco }) } });
+    const { banco, tipoCuenta, numeroCuenta, emailBanco, secDocUrl, secEstado, secNumero, secMotivoRechazo, secRevisadoAt, ...resto } = t;
+    res.json({
+      tecnico: {
+        ...resto,
+        cuentaBancaria: cuentaParaApp({ banco, tipoCuenta, numeroCuenta, emailBanco }),
+        sec: estadoSec({ secDocUrl, secEstado, secNumero, secMotivoRechazo, secRevisadoAt, secVerificado: t.secVerificado, secVencimiento: t.secVencimiento }),
+      },
+    });
+  } catch (err) { next(err); }
+});
+
+// POST /api/tecnicos/sec — Enviar el certificado SEC a revisión de soporte
+router.post('/sec', authenticate, soloRol('tecnico'), [
+  body('docUrl').custom(esUrlFotoPropia).withMessage('Sube primero la foto del certificado'),
+  body('vencimiento').isISO8601({ strict: true }).withMessage('Indica la fecha de vencimiento del certificado'),
+  body('numero').optional({ checkFalsy: true }).trim().isLength({ max: 40 }).withMessage('Número demasiado largo'),
+], async (req, res, next) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return res.status(422).json({ error: errors.array()[0].msg, errors: errors.array() });
+
+    // El certificado debe estar vigente hoy y no pasarse de 10 años
+    const venc = new Date(req.body.vencimiento + 'T23:59:59');
+    const ahora = new Date();
+    if (isNaN(venc) || venc <= ahora) throw new AppError('Ese certificado ya está vencido. Sube uno vigente.', 422);
+    if (venc.getTime() - ahora.getTime() > 10 * 365 * 24 * 3600 * 1000) throw new AppError('La fecha de vencimiento no es válida', 422);
+
+    const actual = await prisma.tecnico.findUnique({ where: { id: req.user.id }, select: { secEstado: true, secVerificado: true, secVencimiento: true } });
+    if (actual && actual.secEstado === 'pendiente') throw new AppError('Ya tienes un certificado en revisión', 409);
+    // Con una certificación aprobada y vigente solo se renueva si vence en menos de 30 días:
+    // enviar otra antes reemplazaría la fecha aprobada por una sin revisar
+    if (actual && actual.secVerificado && actual.secVencimiento && actual.secVencimiento.getTime() - ahora.getTime() > 30 * 24 * 3600 * 1000) {
+      throw new AppError('Tu certificación SEC sigue vigente. Podrás renovarla cuando falten menos de 30 días.', 409);
+    }
+
+    // Mientras se revisa, no queda habilitado: secVerificado pasa a false
+    const t = await prisma.tecnico.update({
+      where: { id: req.user.id },
+      data: {
+        secDocUrl: req.body.docUrl, secVencimiento: venc, secNumero: req.body.numero || null,
+        secCertificado: true, secVerificado: false, secEstado: 'pendiente',
+        secMotivoRechazo: null, secRevisadoPorNombre: null, secRevisadoAt: null,
+      },
+      select: { secDocUrl: true, secEstado: true, secNumero: true, secMotivoRechazo: true, secRevisadoAt: true, secVerificado: true, secVencimiento: true },
+    });
+    res.status(201).json({ message: 'Certificado enviado. Un agente de FixYa lo revisará.', sec: estadoSec(t) });
   } catch (err) { next(err); }
 });
 

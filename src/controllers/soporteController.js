@@ -5,6 +5,7 @@ const { validationResult } = require('express-validator');
 const { generateTokens } = require('../utils/jwt');
 const { AppError } = require('../utils/AppError');
 const { descifrar } = require('../utils/cifrado');
+const { notificarTecnico } = require('../services/notificacionService');
 const { aplicarDecisionTarifa, aplicarResolucionDisputa } = require('./solicitudesController');
 
 const MAX_INTENTOS_LOGIN = 5;
@@ -336,6 +337,61 @@ exports.listarTecnicos = async (_req, res, next) => {
   } catch (err) { next(err); }
 };
 
+// ─────────────────────────────────────────────
+// Certificaciones SEC: revisión manual del certificado que sube el técnico.
+// Aprobar habilita los trabajos SEC hasta la fecha de vencimiento; rechazar
+// exige un motivo que ve el técnico.
+// ─────────────────────────────────────────────
+exports.listarSec = async (req, res, next) => {
+  try {
+    const resueltas = req.query.estado === 'resueltas';
+    const tecnicos = await prisma.tecnico.findMany({
+      where: resueltas ? { secEstado: { in: ['aprobado', 'rechazado'] } } : { secEstado: 'pendiente' },
+      orderBy: resueltas ? { secRevisadoAt: 'desc' } : { updatedAt: 'asc' },
+      take: 100,
+      select: {
+        id: true, nombre: true, rut: true, email: true, secDocUrl: true, secVencimiento: true,
+        secNumero: true, secEstado: true, secMotivoRechazo: true, secRevisadoPorNombre: true, secRevisadoAt: true,
+        rubros: { include: { rubro: { select: { nombre: true, emoji: true } } } },
+      },
+    });
+    res.json({ tecnicos });
+  } catch (err) { next(err); }
+};
+
+exports.decidirSec = async (req, res, next) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return res.status(422).json({ error: errors.array()[0].msg, errors: errors.array() });
+    const { decision } = req.body;
+    const motivo = String(req.body.motivo || '').trim().slice(0, 300);
+
+    const t = await prisma.tecnico.findUnique({ where: { id: req.params.id }, select: { id: true, secEstado: true } });
+    if (!t) throw new AppError('Técnico no encontrado', 404);
+    if (t.secEstado !== 'pendiente') throw new AppError('Esta certificación ya fue revisada', 409);
+    const aprobar = decision === 'aprobar';
+    if (!aprobar && !motivo) throw new AppError('Escribe el motivo del rechazo: lo verá el técnico', 422);
+
+    await prisma.tecnico.update({
+      where: { id: t.id },
+      data: {
+        secEstado: aprobar ? 'aprobado' : 'rechazado',
+        secVerificado: aprobar,
+        secMotivoRechazo: aprobar ? null : motivo,
+        secRevisadoPorNombre: req.user.nombre || 'Soporte FixYa',
+        secRevisadoAt: new Date(),
+      },
+    });
+
+    await notificarTecnico(req.io, t.id, {
+      tipo: 'sec_resultado',
+      titulo: aprobar ? '🛡️ Certificación SEC aprobada' : 'Certificado SEC rechazado',
+      cuerpo: aprobar ? 'Ya puedes tomar trabajos de gas y electricidad avanzada.' : 'Motivo: ' + motivo,
+    });
+    res.json({ message: aprobar ? 'Certificación aprobada' : 'Certificación rechazada' });
+  } catch (err) { next(err); }
+};
+
 // Solo administradores: datos completos de la cuenta bancaria de un técnico,
 // necesarios para transferirle sus pagos mientras no haya pagos automáticos.
 // Cada consulta queda en el log del servidor.
@@ -381,7 +437,7 @@ exports.dashboard = async (req, res, next) => {
   try {
     const [
       solicitudesActivas, tecnicosActivos, usuariosTotal,
-      tarifasPendientes, disputasPendientes, pagosEnEscrow, mensajesPendientes,
+      tarifasPendientes, disputasPendientes, pagosEnEscrow, mensajesPendientes, secPendientes,
     ] = await Promise.all([
       prisma.solicitud.count({ where: { estado: { notIn: ['COMPLETADO', 'CANCELADO'] } } }),
       prisma.tecnico.count({ where: { activo: true } }),
@@ -391,8 +447,9 @@ exports.dashboard = async (req, res, next) => {
       prisma.pago.count({ where: { estado: 'EN_ESCROW' } }),
       // Consultas esperando respuesta (un agente solo cuenta las asignadas a él)
       prisma.ticketSoporte.count({ where: { estado: 'abierto', ...(req.user.esAdmin ? {} : { asignadoAId: req.user.id }) } }),
+      prisma.tecnico.count({ where: { secEstado: 'pendiente' } }),
     ]);
 
-    res.json({ solicitudesActivas, tecnicosActivos, usuariosTotal, tarifasPendientes, disputasPendientes, pagosEnEscrow, mensajesPendientes });
+    res.json({ solicitudesActivas, tecnicosActivos, usuariosTotal, tarifasPendientes, disputasPendientes, pagosEnEscrow, mensajesPendientes, secPendientes });
   } catch (err) { next(err); }
 };

@@ -7,6 +7,7 @@ const { validationResult } = require('express-validator');
 const { authenticate } = require('../middlewares/authenticate');
 const { soloRol } = require('../middlewares/soloRol');
 const { AppError } = require('../utils/AppError');
+const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
 const { notificarUsuario } = require('../services/notificacionService');
 
 
@@ -34,6 +35,13 @@ router.post('/', authenticate, soloRol('tecnico'), [
       where: { tecnicoId, rubroId: solicitud.rubroId },
     });
     if (!tieneRubro) throw new AppError('No tienes el rubro requerido', 403);
+
+    // Trabajos SEC: solo con certificación vigente (antes el filtro estaba solo en
+    // la lista de disponibles y se podía postular directo por la API)
+    if (TRABAJOS_SEC.includes(solicitud.trabajo)) {
+      const t = await prisma.tecnico.findUnique({ where: { id: tecnicoId }, select: { secVerificado: true, secVencimiento: true } });
+      if (!secVigente(t)) throw new AppError('Este trabajo requiere certificación SEC vigente', 403);
+    }
 
     const postulacion = await prisma.postulacion.upsert({
       where: { solicitudId_tecnicoId: { solicitudId, tecnicoId } },
@@ -82,14 +90,20 @@ router.get('/solicitud/:solicitudId', authenticate, soloRol('usuario'), async (r
             // contactar al técnico por fuera de FixYa
             id: true, nombre: true, avatarUrl: true,
             ratingPromedio: true, totalRatings: true, trabajosCompletados: true,
-            secVerificado: true, plan: true, latitud: true, longitud: true,
+            secVerificado: true, secVencimiento: true, plan: true, latitud: true, longitud: true,
           },
         },
       },
       orderBy: { createdAt: 'asc' },
     });
 
-    res.json({ postulaciones });
+    // La insignia SEC solo si está vigente (no vencida)
+    res.json({
+      postulaciones: postulaciones.map(p => {
+        const { secVencimiento, ...tec } = p.tecnico;
+        return { ...p, tecnico: { ...tec, secVerificado: secVigente(p.tecnico) } };
+      }),
+    });
   } catch (err) { next(err); }
 });
 

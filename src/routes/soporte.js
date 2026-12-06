@@ -46,6 +46,12 @@ router.post('/tickets/:id/responder', [
 ], ticketsController.soporteResponder);
 router.patch('/tickets/:id/cerrar', ticketsController.soporteCerrar);
 
+// Certificaciones SEC de técnicos
+router.get('/sec', soporteController.listarSec);
+router.patch('/sec/:id/decidir', [
+  body('decision').isIn(['aprobar', 'rechazar']).withMessage('decision debe ser aprobar o rechazar'),
+], soporteController.decidirSec);
+
 router.get('/solicitudes', soporteController.listarSolicitudes);
 router.get('/solicitudes/:id', soporteController.obtenerSolicitud);
 

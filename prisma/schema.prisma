@@ -48,6 +48,11 @@ model Tecnico {
   secDocUrl           String?
   secVencimiento      DateTime?
   secVerificado       Boolean   @default(false)
+  secEstado           String?   // pendiente | aprobado | rechazado (null = nunca envió)
+  secNumero           String?
+  secMotivoRechazo    String?
+  secRevisadoPorNombre String?
+  secRevisadoAt       DateTime?
   activo              Boolean   @default(false)
   disponible          Boolean   @default(false)
   comisionPct         Float     @default(10.0)

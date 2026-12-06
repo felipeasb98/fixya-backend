@@ -6,6 +6,7 @@ const { generarCodigo, limpiarUrlsFotos } = require('../utils/helpers');
 const { notificarTecnicos, notificarUsuario, notificarTecnico } = require('../services/notificacionService');
 const { calcularDistanciaKm } = require('../utils/geo');
 const { ocultarDatosCliente } = require('../utils/direccion');
+const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
 const { crearTicketAjusteTarifa } = require('../services/ticketingProvider');
 const { reembolsar } = require('../services/flowService');
 
@@ -121,8 +122,8 @@ exports.disponibles = async (req, res, next) => {
       where: {
         estado: { in: ['PENDIENTE', 'CON_POSTULANTES'] },
         rubroId: { in: rubroIds },
-        // Si el técnico tiene SEC, puede ver todos; si no, excluir trabajos SEC
-        ...(!tecnico.secVerificado && {
+        // Con SEC vigente (aprobada y sin vencer) ve todos; si no, se excluyen los trabajos SEC
+        ...(!secVigente(tecnico) && {
           trabajo: { notIn: getTrabajosSEC() },
         }),
       },
@@ -1244,11 +1245,5 @@ async function getSolicitudTecnico(id, tecnicoId) {
 }
 
 function getTrabajosSEC() {
-  return [
-    'Corte parcial de luz en zona específica',
-    'Problema con automático (breaker)',
-    'Diagnóstico eléctrico (sin obras)',
-    'Instalación calefont', 'Instalación de termostato',
-    'Cambio de caldera', 'Instalación de cañería',
-  ];
+  return TRABAJOS_SEC;
 }
