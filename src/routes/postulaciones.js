@@ -78,7 +78,9 @@ router.get('/solicitud/:solicitudId', authenticate, soloRol('usuario'), async (r
       include: {
         tecnico: {
           select: {
-            id: true, nombre: true, avatarUrl: true, telefono: true,
+            // Sin teléfono: antes de elegir y pagar el cliente no debe poder
+            // contactar al técnico por fuera de FixYa
+            id: true, nombre: true, avatarUrl: true,
             ratingPromedio: true, totalRatings: true, trabajosCompletados: true,
             secVerificado: true, plan: true, latitud: true, longitud: true,
           },

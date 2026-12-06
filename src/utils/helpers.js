@@ -36,4 +36,24 @@ function limpiarUrlsFotos(lista, max = 4) {
     .slice(0, max);
 }
 
-module.exports = { generarCodigo, formatPrecio, calcularComision, desglosarPagoCliente, limpiarUrlsFotos };
+// ── Teléfono ───────────────────────────────────────────────────
+// Quita espacios, guiones y paréntesis y valida 8–15 dígitos (con "+" opcional).
+// Móvil chileno: "9 8765 4321" → "+56987654321" · "56 9 8765 4321" → "+56987654321".
+// Devuelve null si no es un teléfono válido.
+function normalizarTelefono(v) {
+  let s = String(v == null ? '' : v).replace(/[\s\-().]/g, '');
+  if (!/^\+?\d{8,15}$/.test(s)) return null;
+  if (/^9\d{8}$/.test(s)) s = '+56' + s;
+  else if (/^569\d{8}$/.test(s)) s = '+' + s;
+  return s;
+}
+
+// ── Foto propia de FixYa ───────────────────────────────────────
+// Solo se aceptan como avatarUrl las URLs que sirve nuestro propio backend
+// (/api/fotos/:id): evita enlaces arbitrarios (pixeles de rastreo, contenido ajeno).
+function esUrlFotoPropia(url) {
+  const base = (process.env.BACKEND_URL || 'https://fixya-backend-production.up.railway.app').replace(/\/+$/, '');
+  return typeof url === 'string' && new RegExp('^' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/api/fotos/[a-f0-9]{48}$').test(url);
+}
+
+module.exports = { generarCodigo, formatPrecio, calcularComision, desglosarPagoCliente, limpiarUrlsFotos, normalizarTelefono, esUrlFotoPropia };

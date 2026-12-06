@@ -8,6 +8,7 @@ const { authenticate } = require('../middlewares/authenticate');
 const { soloRol } = require('../middlewares/soloRol');
 const { AppError } = require('../utils/AppError');
 const { cifrar, descifrar, estaCifrado } = require('../utils/cifrado');
+const { normalizarTelefono, esUrlFotoPropia } = require('../utils/helpers');
 const { BANCOS, TIPOS_CUENTA, soloDigitos } = require('../utils/cuentas');
 
 // Cuenta bancaria para la app: nunca el número completo, solo los últimos 4
@@ -71,19 +72,21 @@ router.put('/cuenta-bancaria', authenticate, soloRol('tecnico'), [
 // PATCH /api/tecnicos/perfil
 router.patch('/perfil', authenticate, soloRol('tecnico'), [
   body('nombre').optional().trim().notEmpty(),
-  body('telefono').optional().trim(),
+  body('telefono').optional().customSanitizer(v => normalizarTelefono(v) || '').notEmpty().withMessage('Teléfono inválido. Ej: +56 9 1234 5678'),
   body('descripcion').optional().trim(),
+  body('avatarUrl').optional({ nullable: true }).custom(v => v === null || esUrlFotoPropia(v)).withMessage('Foto inválida'),
 ], async (req, res, next) => {
   try {
     const errors = validationResult(req);
-    if (!errors.isEmpty()) return res.status(422).json({ errors: errors.array() });
+    if (!errors.isEmpty()) return res.status(422).json({ error: errors.array()[0].msg, errors: errors.array() });
 
     // Los datos bancarios ya no se editan aquí (sin validar ni cifrar):
     // van por PUT /api/tecnicos/cuenta-bancaria
-    const { nombre, telefono, descripcion, disponible, fcmToken } = req.body;
+    const { nombre, telefono, descripcion, disponible, fcmToken, avatarUrl } = req.body;
     const data = {};
     if (nombre !== undefined) data.nombre = nombre;
     if (telefono !== undefined) data.telefono = telefono;
+    if (avatarUrl !== undefined) data.avatarUrl = avatarUrl;
     if (descripcion !== undefined) data.descripcion = descripcion;
     if (disponible !== undefined) data.disponible = disponible;
     if (fcmToken !== undefined) data.fcmToken = fcmToken;
@@ -91,7 +94,7 @@ router.patch('/perfil', authenticate, soloRol('tecnico'), [
     const tecnico = await prisma.tecnico.update({
       where: { id: req.user.id },
       data,
-      select: { id: true, nombre: true, disponible: true, telefono: true },
+      select: { id: true, nombre: true, disponible: true, telefono: true, avatarUrl: true },
     });
     res.json({ tecnico });
   } catch (err) { next(err); }

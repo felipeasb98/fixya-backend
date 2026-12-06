@@ -287,6 +287,11 @@ exports.obtener = async (req, res, next) => {
       throw new AppError('Sin acceso a esta solicitud', 403);
     }
 
+    // Simétrico: el cliente recibe el teléfono del técnico solo con el pago ya en escrow
+    if (rol === 'usuario' && solicitud.tecnico && !solicitud.pagos.some(p => p.escrowAt)) {
+      delete solicitud.tecnico.telefono;
+    }
+
     // El técnico recibe la dirección exacta y el teléfono del cliente solo si
     // está asignado y el pago ya entró (escrowAt se fija al confirmarse el pago).
     if (rol === 'tecnico') {
