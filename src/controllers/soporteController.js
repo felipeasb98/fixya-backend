@@ -337,6 +337,24 @@ exports.listarTecnicos = async (_req, res, next) => {
   } catch (err) { next(err); }
 };
 
+// Aprobar el registro de un técnico nuevo. Un técnico se crea con activo:false y no
+// puede ingresar ("pendiente de verificación") hasta que un administrador lo apruebe.
+// Antes no existía ninguna forma de hacerlo desde la app: solo tocando la base de datos.
+exports.aprobarTecnico = async (req, res, next) => {
+  try {
+    const t = await prisma.tecnico.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, nombre: true, activo: true },
+    });
+    if (!t) throw new AppError('Técnico no encontrado', 404);
+    if (t.activo) throw new AppError('Este técnico ya está aprobado', 409);
+
+    await prisma.tecnico.update({ where: { id: t.id }, data: { activo: true } });
+    console.log(`[AUDIT] soporte ${req.user.id} aprobó el registro del técnico ${t.id}`);
+    res.json({ message: 'Técnico aprobado: ya puede ingresar' });
+  } catch (err) { next(err); }
+};
+
 // ─────────────────────────────────────────────
 // Certificaciones SEC: revisión manual del certificado que sube el técnico.
 // Aprobar habilita los trabajos SEC hasta la fecha de vencimiento; rechazar

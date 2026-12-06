@@ -57,6 +57,7 @@ router.get('/solicitudes/:id', soporteController.obtenerSolicitud);
 
 router.get('/tecnicos', soporteController.listarTecnicos);
 router.get('/tecnicos/:id/cuenta', soloAdmin, soporteController.verCuentaTecnico);
+router.patch('/tecnicos/:id/aprobar', soloAdmin, soporteController.aprobarTecnico);
 router.get('/usuarios', soporteController.listarUsuarios);
 
 router.get('/cuentas', soloAdmin, soporteController.listarCuentas);
