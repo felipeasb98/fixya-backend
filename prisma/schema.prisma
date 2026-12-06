@@ -273,6 +273,20 @@ model Foto {
   @@map("fotos")
 }
 
+// Chat entre cliente y técnico durante el trabajo (solo con el pago en escrow).
+// Se guarda para tener historial al reabrir y como evidencia en disputas.
+model MensajeChat {
+  id          String   @id @default(uuid())
+  solicitudId String
+  autorRol    String   // 'usuario' | 'tecnico'
+  autorId     String
+  texto       String
+  createdAt   DateTime @default(now())
+
+  @@index([solicitudId, createdAt])
+  @@map("mensajes_chat")
+}
+
 // Consultas de clientes y técnicos a soporte (mensajes dentro de la app).
 // estado: abierto (esperando a soporte) · respondido · cerrado.
 model TicketSoporte {

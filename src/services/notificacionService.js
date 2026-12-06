@@ -4,6 +4,8 @@ const {
   emitirATecnico,
   emitirAUsuario,
   emitirATecnicosDisponibles,
+  connectedTecnicos,
+  connectedUsers,
 } = require('./socketService');
 const { direccionAproximada, coordAproximada } = require('../utils/direccion');
 
@@ -138,6 +140,18 @@ async function notificarTecnico(io, tecnicoId, payload) {
   }
 }
 
+// Mensaje de chat: el aviso en vivo ya lo manda el socket; aquí solo el push
+// cuando el destinatario no tiene la app abierta (sin guardar nada en BD).
+async function notificarMensajeChat({ destinoRol, destinoId, texto }) {
+  const conectados = destinoRol === 'tecnico' ? connectedTecnicos : connectedUsers;
+  if (conectados.has(destinoId)) return;
+  const modelo = destinoRol === 'tecnico' ? prisma.tecnico : prisma.usuario;
+  const d = await modelo.findUnique({ where: { id: destinoId }, select: { fcmToken: true } });
+  if (d && d.fcmToken) {
+    await enviarPush(d.fcmToken, { title: '💬 Nuevo mensaje', body: String(texto).slice(0, 100), data: { tipo: 'chat' } });
+  }
+}
+
 // ─────────────────────────────────────────────
 // Firebase FCM — envío de push notification
 // ─────────────────────────────────────────────
@@ -205,4 +219,4 @@ function getFirebaseAdmin() {
   }
 }
 
-module.exports = { notificarTecnicos, notificarUsuario, notificarTecnico };
+module.exports = { notificarTecnicos, notificarUsuario, notificarTecnico, notificarMensajeChat };

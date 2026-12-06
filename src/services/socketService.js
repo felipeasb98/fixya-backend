@@ -68,6 +68,52 @@ function initSocket(io) {
       socket.leave('solicitud:' + solicitudId);
     });
 
+    // Chat cliente ↔ técnico. Antes el servidor no hacía nada con este evento y
+    // los mensajes nunca llegaban al otro teléfono.
+    //  · solo participantes del trabajo, y solo con el pago en escrow (antes del
+    //    pago el técnico no debe poder contactar al cliente por fuera de FixYa)
+    //  · se guarda en mensajes_chat y se envía a la sala personal del otro
+    socket.on('chat:mensaje', async (payload = {}, ack) => {
+      const responder = (r) => { if (typeof ack === 'function') ack(r); };
+      try {
+        const solicitudId = String(payload.solicitudId || '');
+        const texto = String(payload.texto || '').trim().slice(0, 1000);
+        if (!solicitudId || !texto) return responder({ ok: false, error: 'Mensaje vacío' });
+
+        // Máximo 20 mensajes por minuto por conexión
+        const ahora = Date.now();
+        socket.chatTs = (socket.chatTs || []).filter(t => ahora - t < 60000);
+        if (socket.chatTs.length >= 20) return responder({ ok: false, error: 'Estás enviando muy rápido. Espera un momento.' });
+        socket.chatTs.push(ahora);
+
+        const s = await prisma.solicitud.findUnique({
+          where: { id: solicitudId },
+          select: { usuarioId: true, tecnicoId: true, estado: true, pagos: { select: { escrowAt: true } } },
+        });
+        const esCliente = userRol === 'usuario' && s && s.usuarioId === userId;
+        const esTecnico = userRol === 'tecnico' && s && s.tecnicoId === userId;
+        if (!esCliente && !esTecnico) return responder({ ok: false, error: 'No participas en este trabajo' });
+        if (!s.pagos.some(p => p.escrowAt) || !['CONFIRMADO', 'EN_CAMINO', 'EN_TRABAJO'].includes(s.estado)) {
+          return responder({ ok: false, error: 'El chat se habilita cuando el trabajo está pagado y en curso' });
+        }
+
+        const msg = await prisma.mensajeChat.create({ data: { solicitudId, autorRol: userRol, autorId: userId, texto } });
+        const data = { id: msg.id, solicitudId, autorRol: userRol, texto, creadoAt: msg.createdAt };
+        if (esCliente) emitirATecnico(s.tecnicoId, 'chat:mensaje', data);
+        else emitirAUsuario(s.usuarioId, 'chat:mensaje', data);
+
+        // Si el otro no tiene la app abierta, push (carga perezosa: evita el ciclo con notificacionService)
+        require('./notificacionService')
+          .notificarMensajeChat({ destinoRol: esCliente ? 'tecnico' : 'usuario', destinoId: esCliente ? s.tecnicoId : s.usuarioId, texto })
+          .catch(() => {});
+
+        responder({ ok: true, mensaje: data });
+      } catch (err) {
+        console.error('[chat] error:', err.message);
+        responder({ ok: false, error: 'No se pudo enviar el mensaje' });
+      }
+    });
+
     // Toggle disponibilidad técnico
     socket.on('tecnico:disponible', (disponible) => {
       if (userRol !== 'tecnico') return;

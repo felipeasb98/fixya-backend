@@ -304,7 +304,12 @@ exports.obtenerSolicitud = async (req, res, next) => {
       },
     });
     if (!solicitud) throw new AppError('Solicitud no encontrada', 404);
-    res.json({ solicitud });
+    // Chat del trabajo: evidencia para resolver disputas
+    const chat = await prisma.mensajeChat.findMany({
+      where: { solicitudId: solicitud.id }, orderBy: { createdAt: 'asc' }, take: 300,
+      select: { id: true, autorRol: true, texto: true, createdAt: true },
+    });
+    res.json({ solicitud, chat });
   } catch (err) { next(err); }
 };
 

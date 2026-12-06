@@ -16,6 +16,7 @@ router.get('/mis-solicitudes', authenticate, soloRol('usuario'), ctrl.misSolicit
 router.get('/disponibles', authenticate, soloRol('tecnico'), ctrl.disponibles);
 router.get('/mis-trabajos', authenticate, soloRol('tecnico'), ctrl.misTrabajos);
 router.get('/:id', authenticate, ctrl.obtener);
+router.get('/:id/chat', authenticate, ctrl.chatHistorial);
 
 router.post('/:id/elegir-tecnico', authenticate, soloRol('usuario'), [
   body('tecnicoId').notEmpty(),

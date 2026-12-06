@@ -171,6 +171,27 @@ exports.disponibles = async (req, res, next) => {
 };
 
 // ─────────────────────────────────────────────
+// Historial del chat de un trabajo (solo cliente y técnico del trabajo)
+// ─────────────────────────────────────────────
+exports.chatHistorial = async (req, res, next) => {
+  try {
+    const s = await prisma.solicitud.findUnique({ where: { id: req.params.id }, select: { usuarioId: true, tecnicoId: true } });
+    if (!s) throw new AppError('Solicitud no encontrada', 404);
+    const participa = (req.user.rol === 'usuario' && s.usuarioId === req.user.id)
+                   || (req.user.rol === 'tecnico' && s.tecnicoId === req.user.id);
+    if (!participa) throw new AppError('Sin acceso', 403);
+
+    const mensajes = await prisma.mensajeChat.findMany({
+      where: { solicitudId: req.params.id },
+      orderBy: { createdAt: 'asc' },
+      take: 300,
+      select: { id: true, autorRol: true, texto: true, createdAt: true },
+    });
+    res.json({ mensajes: mensajes.map(m => ({ id: m.id, autorRol: m.autorRol, texto: m.texto, creadoAt: m.createdAt })) });
+  } catch (err) { next(err); }
+};
+
+// ─────────────────────────────────────────────
 // Mis trabajos (técnico): los asignados que aún no termina — agendados,
 // por iniciar (pagados o esperando pago) y en curso. Permite tener trabajos
 // agendados pendientes y a la vez tomar trabajos urgentes.
@@ -1011,6 +1032,7 @@ exports.debugEliminarSolicitud = async (req, res, next) => {
     }
 
     await prisma.pago.deleteMany({ where: { solicitudId: req.params.id } });
+    await prisma.mensajeChat.deleteMany({ where: { solicitudId: req.params.id } });
     await prisma.solicitud.delete({ where: { id: req.params.id } });
     res.json({ message: 'Solicitud de prueba eliminada', id: req.params.id });
   } catch (err) { next(err); }
