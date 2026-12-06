@@ -11,7 +11,9 @@ const { enviarEmailResetPassword } = require('../services/emailService');
 
 const MAX_INTENTOS_LOGIN = 5;
 const RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
-const CAMPOS_PRIVADOS = ['passwordHash', 'intentosFallidos', 'bloqueadoAt', 'resetTokenHash', 'resetTokenExp'];
+// numeroCuenta: la cuenta bancaria del técnico no sale en el login (a la app solo llegan los
+// últimos 4 dígitos, por GET /tecnicos/perfil); antes iba entera y quedaba en el navegador.
+const CAMPOS_PRIVADOS = ['passwordHash', 'intentosFallidos', 'bloqueadoAt', 'resetTokenHash', 'resetTokenExp', 'numeroCuenta'];
 
 const modeloPorRol = (rol) => (rol === 'usuario' ? prisma.usuario : prisma.tecnico);
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
