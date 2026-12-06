@@ -343,7 +343,7 @@ exports.elegirTecnico = async (req, res, next) => {
         },
       },
       include: {
-        tecnico: { select: { nombre: true, fcmToken: true } },
+        tecnico: { select: { nombre: true } },
         usuario: { select: { nombre: true } },
       },
     });
@@ -381,7 +381,7 @@ exports.enCamino = async (req, res, next) => {
     const actualizada = await prisma.solicitud.update({
       where: { id: solicitud.id },
       data: { estado: 'EN_CAMINO', tecnicoEnCaminoAt: new Date() },
-      include: { usuario: { select: { nombre: true, fcmToken: true } } },
+      include: { usuario: { select: { nombre: true } } },
     });
 
     await notificarUsuario(req.io, solicitud.usuarioId, {
