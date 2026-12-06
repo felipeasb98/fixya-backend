@@ -4,6 +4,7 @@ const { validationResult } = require('express-validator');
 
 const { generateTokens } = require('../utils/jwt');
 const { AppError } = require('../utils/AppError');
+const { descifrar } = require('../utils/cifrado');
 const { aplicarDecisionTarifa, aplicarResolucionDisputa } = require('./solicitudesController');
 
 const MAX_INTENTOS_LOGIN = 5;
@@ -319,10 +320,38 @@ exports.listarTecnicos = async (_req, res, next) => {
         activo: true, disponible: true, comisionPct: true, plan: true,
         ratingPromedio: true, totalRatings: true, trabajosCompletados: true,
         secCertificado: true, secVerificado: true, createdAt: true,
+        banco: true, tipoCuenta: true, numeroCuenta: true,
         rubros: { include: { rubro: { select: { nombre: true, emoji: true } } } },
       },
     });
-    res.json({ tecnicos });
+    // El número de cuenta nunca sale en la lista: solo si tiene cuenta registrada
+    res.json({
+      tecnicos: tecnicos.map(({ numeroCuenta, ...t }) => ({ ...t, cuentaRegistrada: !!numeroCuenta })),
+    });
+  } catch (err) { next(err); }
+};
+
+// Solo administradores: datos completos de la cuenta bancaria de un técnico,
+// necesarios para transferirle sus pagos mientras no haya pagos automáticos.
+// Cada consulta queda en el log del servidor.
+exports.verCuentaTecnico = async (req, res, next) => {
+  try {
+    const t = await prisma.tecnico.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, nombre: true, rut: true, email: true, banco: true, tipoCuenta: true, numeroCuenta: true, emailBanco: true },
+    });
+    if (!t) throw new AppError('Técnico no encontrado', 404);
+    if (!t.numeroCuenta) throw new AppError('Este técnico aún no registra cuenta bancaria', 404);
+
+    let numeroCuenta;
+    try { numeroCuenta = descifrar(t.numeroCuenta); }
+    catch { throw new AppError('No se pudo descifrar la cuenta (revisa DATA_ENCRYPTION_KEY)', 500); }
+
+    console.log(`[AUDIT] soporte ${req.user.id} consultó la cuenta bancaria del técnico ${t.id}`);
+    res.json({
+      titular: { nombre: t.nombre, rut: t.rut, email: t.email },
+      cuenta: { banco: t.banco, tipoCuenta: t.tipoCuenta, numeroCuenta, emailBanco: t.emailBanco },
+    });
   } catch (err) { next(err); }
 };
 

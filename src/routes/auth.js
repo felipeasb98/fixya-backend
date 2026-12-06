@@ -3,6 +3,7 @@ const router = express.Router();
 const { body } = require('express-validator');
 const authController = require('../controllers/authController');
 const { authenticate } = require('../middlewares/authenticate');
+const { BANCOS, TIPOS_CUENTA, soloDigitos } = require('../utils/cuentas');
 
 const emailVal = body('email').isEmail().normalizeEmail({ gmail_remove_dots: false }).withMessage('Email invalido');
 const passVal = body('password').isLength({ min: 8 }).withMessage('Minimo 8 caracteres');
@@ -21,9 +22,9 @@ router.post('/registro/tecnico', [
   body('telefono').trim().notEmpty(),
   body('rut').trim().notEmpty().withMessage('RUT requerido'),
   body('rubros').isArray({ min: 1 }).withMessage('Selecciona al menos un rubro'),
-  body('banco').trim().notEmpty().withMessage('Banco requerido'),
-  body('numeroCuenta').trim().notEmpty().withMessage('Numero de cuenta requerido'),
-  body('tipoCuenta').trim().notEmpty(),
+  body('banco').isIn(BANCOS).withMessage('Selecciona tu banco'),
+  body('tipoCuenta').isIn(TIPOS_CUENTA).withMessage('Selecciona el tipo de cuenta'),
+  body('numeroCuenta').customSanitizer(soloDigitos).matches(/^\d{6,20}$/).withMessage('El número de cuenta debe tener entre 6 y 20 dígitos'),
 ], authController.registroTecnico);
 
 router.post('/login', [

@@ -7,16 +7,24 @@ const { validationResult } = require('express-validator');
 const { authenticate } = require('../middlewares/authenticate');
 const { soloRol } = require('../middlewares/soloRol');
 const { AppError } = require('../utils/AppError');
+const { cifrar, descifrar, estaCifrado } = require('../utils/cifrado');
+const { BANCOS, TIPOS_CUENTA, soloDigitos } = require('../utils/cuentas');
 
-
+// Cuenta bancaria para la app: nunca el número completo, solo los últimos 4
+function cuentaParaApp({ banco, tipoCuenta, numeroCuenta, emailBanco }) {
+  if (!numeroCuenta) return null;
+  let ultimos4 = null;
+  try { ultimos4 = descifrar(numeroCuenta).slice(-4); } catch { /* clave distinta: no mostrar */ }
+  return { banco, tipoCuenta, ultimos4, emailBanco };
+}
 
 // GET /api/tecnicos/perfil — Perfil propio del técnico
 router.get('/perfil', authenticate, soloRol('tecnico'), async (req, res, next) => {
   try {
-    const tecnico = await prisma.tecnico.findUnique({
+    const t = await prisma.tecnico.findUnique({
       where: { id: req.user.id },
       select: {
-        id: true, nombre: true, email: true, telefono: true, avatarUrl: true,
+        id: true, nombre: true, email: true, telefono: true, avatarUrl: true, rut: true,
         activo: true, disponible: true, ratingPromedio: true, totalRatings: true,
         trabajosCompletados: true, comisionPct: true, plan: true,
         secCertificado: true, secVerificado: true, secVencimiento: true,
@@ -25,8 +33,38 @@ router.get('/perfil', authenticate, soloRol('tecnico'), async (req, res, next) =
         createdAt: true,
       },
     });
-    if (!tecnico) throw new AppError('Técnico no encontrado', 404);
-    res.json({ tecnico });
+    if (!t) throw new AppError('Técnico no encontrado', 404);
+
+    // Cifrado de a poco: un número guardado antes sin cifrar se cifra aquí
+    if (t.numeroCuenta && !estaCifrado(t.numeroCuenta)) {
+      t.numeroCuenta = cifrar(t.numeroCuenta);
+      await prisma.tecnico.update({ where: { id: t.id }, data: { numeroCuenta: t.numeroCuenta } });
+    }
+
+    const { banco, tipoCuenta, numeroCuenta, emailBanco, ...resto } = t;
+    res.json({ tecnico: { ...resto, cuentaBancaria: cuentaParaApp({ banco, tipoCuenta, numeroCuenta, emailBanco }) } });
+  } catch (err) { next(err); }
+});
+
+// PUT /api/tecnicos/cuenta-bancaria — Registrar o corregir la cuenta donde se
+// le pagan los trabajos. El número se guarda cifrado.
+router.put('/cuenta-bancaria', authenticate, soloRol('tecnico'), [
+  body('banco').isIn(BANCOS).withMessage('Banco inválido'),
+  body('tipoCuenta').isIn(TIPOS_CUENTA).withMessage('Tipo de cuenta inválido'),
+  body('numeroCuenta').customSanitizer(soloDigitos).matches(/^\d{6,20}$/).withMessage('El número de cuenta debe tener entre 6 y 20 dígitos'),
+  body('emailBanco').optional({ checkFalsy: true }).isEmail().withMessage('Email inválido'),
+], async (req, res, next) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return res.status(422).json({ error: errors.array()[0].msg, errors: errors.array() });
+
+    const { banco, tipoCuenta, numeroCuenta, emailBanco } = req.body;
+    const t = await prisma.tecnico.update({
+      where: { id: req.user.id },
+      data: { banco, tipoCuenta, numeroCuenta: cifrar(numeroCuenta), emailBanco: emailBanco || null },
+      select: { banco: true, tipoCuenta: true, numeroCuenta: true, emailBanco: true },
+    });
+    res.json({ message: 'Cuenta bancaria guardada', cuentaBancaria: cuentaParaApp(t) });
   } catch (err) { next(err); }
 });
 
@@ -40,18 +78,15 @@ router.patch('/perfil', authenticate, soloRol('tecnico'), [
     const errors = validationResult(req);
     if (!errors.isEmpty()) return res.status(422).json({ errors: errors.array() });
 
-    const { nombre, telefono, descripcion, disponible, fcmToken,
-            banco, tipoCuenta, numeroCuenta, emailBanco } = req.body;
+    // Los datos bancarios ya no se editan aquí (sin validar ni cifrar):
+    // van por PUT /api/tecnicos/cuenta-bancaria
+    const { nombre, telefono, descripcion, disponible, fcmToken } = req.body;
     const data = {};
     if (nombre !== undefined) data.nombre = nombre;
     if (telefono !== undefined) data.telefono = telefono;
     if (descripcion !== undefined) data.descripcion = descripcion;
     if (disponible !== undefined) data.disponible = disponible;
     if (fcmToken !== undefined) data.fcmToken = fcmToken;
-    if (banco !== undefined) data.banco = banco;
-    if (tipoCuenta !== undefined) data.tipoCuenta = tipoCuenta;
-    if (numeroCuenta !== undefined) data.numeroCuenta = numeroCuenta;
-    if (emailBanco !== undefined) data.emailBanco = emailBanco;
 
     const tecnico = await prisma.tecnico.update({
       where: { id: req.user.id },

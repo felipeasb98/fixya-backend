@@ -41,6 +41,7 @@ router.get('/solicitudes', soporteController.listarSolicitudes);
 router.get('/solicitudes/:id', soporteController.obtenerSolicitud);
 
 router.get('/tecnicos', soporteController.listarTecnicos);
+router.get('/tecnicos/:id/cuenta', soloAdmin, soporteController.verCuentaTecnico);
 router.get('/usuarios', soporteController.listarUsuarios);
 
 router.get('/cuentas', soloAdmin, soporteController.listarCuentas);

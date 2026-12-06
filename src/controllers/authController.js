@@ -6,6 +6,7 @@ const { validationResult } = require('express-validator');
 const { generateTokens, verifyRefreshToken } = require('../utils/jwt');
 const { validarRut } = require('../utils/rut');
 const { AppError } = require('../utils/AppError');
+const { cifrar } = require('../utils/cifrado');
 const { enviarEmailResetPassword } = require('../services/emailService');
 
 const MAX_INTENTOS_LOGIN = 5;
@@ -53,7 +54,9 @@ exports.registroUsuario = async (req, res, next) => {
 exports.registroTecnico = async (req, res, next) => {
   try {
     const errors = validationResult(req);
-    if (!errors.isEmpty()) return res.status(422).json({ errors: errors.array() });
+    // `error` con el primer mensaje: la app lo muestra tal cual (antes solo
+    // llegaba `errors` y el técnico veía "Error en la solicitud")
+    if (!errors.isEmpty()) return res.status(422).json({ error: errors.array()[0].msg, errors: errors.array() });
 
     const { nombre, email, password, telefono, rut, rubros, banco, tipoCuenta, numeroCuenta, emailBanco, descripcion } = req.body;
 
@@ -70,7 +73,7 @@ exports.registroTecnico = async (req, res, next) => {
     const tecnico = await prisma.tecnico.create({
       data: {
         nombre, email, telefono, passwordHash, rut,
-        banco, tipoCuenta, numeroCuenta, emailBanco, descripcion,
+        banco, tipoCuenta, numeroCuenta: cifrar(numeroCuenta), emailBanco, descripcion,
         activo: false,
         rubros: { create: rubrosDB.map(r => ({ rubroId: r.id })) },
       },
