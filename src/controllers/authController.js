@@ -7,6 +7,7 @@ const { generateTokens, verifyRefreshToken } = require('../utils/jwt');
 const { validarRut } = require('../utils/rut');
 const { AppError } = require('../utils/AppError');
 const { cifrar } = require('../utils/cifrado');
+const { normalizarTelefono } = require('../utils/helpers');
 const { enviarEmailResetPassword } = require('../services/emailService');
 
 const MAX_INTENTOS_LOGIN = 5;
@@ -44,7 +45,8 @@ exports.registroUsuario = async (req, res, next) => {
 
     const passwordHash = await bcrypt.hash(password, 12);
     const usuario = await prisma.usuario.create({
-      data: { nombre, email, telefono, passwordHash, rut: rut || null },
+      // Mismo formato que al editarlo en el perfil (+56…); si no se reconoce, tal cual
+      data: { nombre, email, telefono: normalizarTelefono(telefono) || telefono, passwordHash, rut: rut || null },
       select: { id: true, nombre: true, email: true, telefono: true, createdAt: true },
     });
 
@@ -74,7 +76,7 @@ exports.registroTecnico = async (req, res, next) => {
     const passwordHash = await bcrypt.hash(password, 12);
     const tecnico = await prisma.tecnico.create({
       data: {
-        nombre, email, telefono, passwordHash, rut,
+        nombre, email, telefono: normalizarTelefono(telefono) || telefono, passwordHash, rut,
         banco, tipoCuenta, numeroCuenta: cifrar(numeroCuenta), emailBanco, descripcion,
         activo: false,
         rubros: { create: rubrosDB.map(r => ({ rubroId: r.id })) },

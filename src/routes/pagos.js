@@ -336,7 +336,8 @@ router.get('/historial', authenticate, async (req, res, next) => {
     const { rol, id } = req.user;
     const where = rol === 'usuario'
       ? { solicitud: { usuarioId: id } }
-      : { tecnicoId: id };
+      // PENDIENTE es un intento que el cliente no completó en Flow: no es plata del técnico
+      : { tecnicoId: id, estado: { not: 'PENDIENTE' } };
 
     const pagos = await prisma.pago.findMany({
       where,
@@ -357,7 +358,9 @@ router.get('/historial', authenticate, async (req, res, next) => {
     const inicioSemana = new Date(inicioHoy);
     inicioSemana.setDate(inicioHoy.getDate() - (diaSemana === 0 ? 6 : diaSemana - 1));
 
+    // Lo reembolsado no cuenta como trabajo cobrado
     const confirmadoDesde = (fecha) => pagos.filter(p =>
+      p.estado !== 'REEMBOLSADO' && p.estado !== 'PENDIENTE' &&
       p.solicitud?.clienteConfirmoAt && new Date(p.solicitud.clienteConfirmoAt) >= fecha
     );
     const confirmadosHoy = confirmadoDesde(inicioHoy);
@@ -373,7 +376,9 @@ router.get('/historial', authenticate, async (req, res, next) => {
       totalPendiente: pendientes.reduce((s, p) => s + montoDe(p), 0),
     };
 
-    res.json({ pagos, resumen });
+    // La respuesta cruda de Flow trae datos de quien pagó (correo): no va al técnico
+    const visibles = rol === 'tecnico' ? pagos.map(({ proveedorData, proveedorId, ...p }) => p) : pagos;
+    res.json({ pagos: visibles, resumen });
   } catch (err) { next(err); }
 });
 

@@ -293,6 +293,11 @@ exports.obtener = async (req, res, next) => {
       delete solicitud.tecnico.telefono;
     }
 
+    // La respuesta cruda de Flow trae datos de quien pagó (correo): no va al técnico
+    if (rol === 'tecnico') {
+      solicitud.pagos = solicitud.pagos.map(({ proveedorData, proveedorId, ...p }) => p);
+    }
+
     // El técnico recibe la dirección exacta y el teléfono del cliente solo si
     // está asignado y el pago ya entró (escrowAt se fija al confirmarse el pago).
     if (rol === 'tecnico') {
@@ -1193,6 +1198,10 @@ exports.cancelar = async (req, res, next) => {
     const esTecnico = rol === 'tecnico' && solicitud.tecnicoId === id;
     if (!esCliente && !esTecnico) throw new AppError('Sin acceso', 403);
 
+    // 410: ya no hay nada que cancelar (la app limpia la solicitud guardada). Antes
+    // también decía "trabajo en curso" para una solicitud ya cancelada o terminada.
+    if (solicitud.estado === 'CANCELADO') throw new AppError('Esta solicitud ya estaba cancelada', 410);
+    if (solicitud.estado === 'COMPLETADO') throw new AppError('Este trabajo ya está terminado', 410);
     const estadosCancelables = ['PENDIENTE', 'CON_POSTULANTES', 'CONFIRMADO', 'EN_CAMINO'];
     if (!estadosCancelables.includes(solicitud.estado)) {
       throw new AppError('No se puede cancelar un trabajo en curso', 409);
