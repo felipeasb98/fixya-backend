@@ -376,7 +376,8 @@ router.get('/historial', authenticate, async (req, res, next) => {
       totalPendiente: pendientes.reduce((s, p) => s + montoDe(p), 0),
     };
 
-    // La respuesta cruda de Flow trae datos de quien pagó (correo): no va al técnico
+    // Referencias del procesador de pago: el técnico no las usa (confirmarPago ya
+    // filtra la respuesta de Flow y no guarda datos de quien pagó)
     const visibles = rol === 'tecnico' ? pagos.map(({ proveedorData, proveedorId, ...p }) => p) : pagos;
     res.json({ pagos: visibles, resumen });
   } catch (err) { next(err); }

@@ -293,7 +293,8 @@ exports.obtener = async (req, res, next) => {
       delete solicitud.tecnico.telefono;
     }
 
-    // La respuesta cruda de Flow trae datos de quien pagó (correo): no va al técnico
+    // Referencias del procesador de pago: el técnico no las usa (confirmarPago ya
+    // filtra la respuesta de Flow y no guarda datos de quien pagó)
     if (rol === 'tecnico') {
       solicitud.pagos = solicitud.pagos.map(({ proveedorData, proveedorId, ...p }) => p);
     }
