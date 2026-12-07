@@ -15,10 +15,12 @@ const { direccionAproximada, coordAproximada } = require('../utils/direccion');
 // Notificar a técnicos disponibles cuando
 // se crea una nueva solicitud
 // ─────────────────────────────────────────────
-async function notificarTecnicos(io, solicitud) {
+async function notificarTecnicos(io, solicitud, { excluirId } = {}) {
   // Buscar técnicos disponibles con el rubro correspondiente
   const tecnicos = await prisma.tecnico.findMany({
     where: {
+      // excluirId: el técnico que canceló no recibe de vuelta el mismo trabajo
+      ...(excluirId && { id: { not: excluirId } }),
       activo: true,
       disponible: true,
       rubros: { some: { rubroId: solicitud.rubroId } },

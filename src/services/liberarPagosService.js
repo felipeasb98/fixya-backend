@@ -43,7 +43,7 @@ async function liberarPagosVencidos(io) {
       await notificarTecnico(io, pago.tecnicoId, {
         tipo: 'pago_liberado',
         titulo: '💰 ¡Pago liberado!',
-        cuerpo: `Se transfirieron $${Math.round(pago.montoTecnico).toLocaleString('es-CL')} a tu cuenta. ¡Buen trabajo!`,
+        cuerpo: `Tu pago de $${Math.round(pago.montoTecnico).toLocaleString('es-CL')} quedó liberado. Te lo transferiremos a tu cuenta registrada.`,
         solicitudId: pago.solicitudId,
       });
     }

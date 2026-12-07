@@ -9,6 +9,7 @@ const { ocultarDatosCliente } = require('../utils/direccion');
 const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
 const { crearTicketAjusteTarifa } = require('../services/ticketingProvider');
 const { reembolsar } = require('../services/flowService');
+const { evaluarCancelacion } = require('../utils/cancelacion');
 
 
 
@@ -302,7 +303,8 @@ exports.obtener = async (req, res, next) => {
     // El técnico recibe la dirección exacta y el teléfono del cliente solo si
     // está asignado y el pago ya entró (escrowAt se fija al confirmarse el pago).
     if (rol === 'tecnico') {
-      const pagado = solicitud.pagos.some(p => p.escrowAt);
+      // En una solicitud cancelada el técnico deja de ver la dirección y el teléfono
+      const pagado = solicitud.estado !== 'CANCELADO' && solicitud.pagos.some(p => p.escrowAt);
       if (!(esTecnico && pagado)) {
         return res.json({ solicitud: ocultarDatosCliente(solicitud) });
       }
@@ -779,6 +781,9 @@ exports.solicitarModTarifa = async (req, res, next) => {
         motivoModTarifa,
         ...(fotoDificultad ? { fotosTrabajo: { push: fotoDificultad } } : {}),
         modTarifaEstado: requiereRevision ? 'pendiente_revision' : 'pendiente',
+        // Desde aquí corren los 10 min del cliente (con revisión, desde que soporte aprueba)
+        modTarifaAt: requiereRevision ? null : new Date(),
+        modTarifaRechazadaAt: null,
         totalFinal: nuevoTotal,
       },
     });
@@ -851,7 +856,7 @@ async function aplicarDecisionTarifa(io, solicitudId, decision, decididoPor = nu
   if (decision === 'aprobar') {
     const actualizada = await prisma.solicitud.update({
       where: { id: solicitud.id },
-      data: { modTarifaEstado: 'pendiente', ...auditoria },
+      data: { modTarifaEstado: 'pendiente', modTarifaAt: new Date(), ...auditoria },
     });
 
     await notificarUsuario(io, solicitud.usuarioId, {
@@ -1094,6 +1099,7 @@ exports.responderModTarifa = async (req, res, next) => {
     if (decision === 'rechazar') {
       data.moModificada = null;
       data.totalFinal = null;
+      data.modTarifaRechazadaAt = new Date(); // rechazo del cliente: habilita el retiro
     }
 
     const actualizada = await prisma.solicitud.update({
@@ -1184,6 +1190,116 @@ exports.reportarFaltante = async (req, res, next) => {
 // ─────────────────────────────────────────────
 // Cancelar
 // ─────────────────────────────────────────────
+// Solicitud a cancelar, solo para su cliente o su técnico asignado
+async function solicitudParaCancelar(req) {
+  const { id, rol } = req.user;
+  const solicitud = await prisma.solicitud.findUnique({
+    where: { id: req.params.id },
+    include: { pagos: true, postulaciones: true, usuario: { select: { email: true } } },
+  });
+  if (!solicitud) throw new AppError('Solicitud no encontrada', 404);
+  const esCliente = rol === 'usuario' && solicitud.usuarioId === id;
+  const esTecnico = rol === 'tecnico' && solicitud.tecnicoId === id;
+  if (!esCliente && !esTecnico) throw new AppError('Sin acceso', 403);
+  return { solicitud, esCliente, esTecnico };
+}
+
+// "Si cancelas ahora…": la app lo muestra antes de confirmar
+exports.vistaCancelacion = async (req, res, next) => {
+  try {
+    const { solicitud, esCliente } = await solicitudParaCancelar(req);
+    const r = evaluarCancelacion(solicitud, solicitud.pagos, req.user.rol);
+    const { permitido, status, mensaje, cargoVisita, reembolso, tardia } = r;
+    // El técnico nunca recibe lo que pagó el cliente
+    res.json(esCliente
+      ? { permitido, status, mensaje, cargoVisita, reembolso }
+      : { permitido, status, mensaje, cargoVisita, tardia });
+  } catch (err) { next(err); }
+};
+
+// Devuelve en Flow lo retenido, menos el cargo de visita. Si falla la primera
+// devolución no se ha movido nada y se aborta; si falla una posterior se sigue y
+// queda anotada como pendiente para soporte.
+async function devolverPagos(solicitud, cargoVisita) {
+  const baseUrl = process.env.BACKEND_URL || 'https://fixya-backend-production.up.railway.app';
+  const retenidos = solicitud.pagos
+    .filter(p => p.estado === 'EN_ESCROW')
+    .sort((a, b) => (a.tipo === 'inicial' ? -1 : b.tipo === 'inicial' ? 1 : 0));
+
+  let porDescontar = cargoVisita;
+  let reembolsado = 0;
+  let pendiente = 0;
+  let procesados = 0;
+  for (const pago of retenidos) {
+    const descuento = Math.min(porDescontar, pago.monto);
+    porDescontar -= descuento;
+    const monto = pago.monto - descuento;
+    if (monto > 0) {
+      let ok = false;
+      try {
+        const r = await reembolsar({
+          commerceTrxId: pago.id,
+          amount: monto,
+          receiverEmail: solicitud.usuario.email,
+          urlCallBack: `${baseUrl}/api/pagos/webhook/flow-refund`,
+        });
+        ok = r.ok;
+        if (!ok) console.error('[cancelar] Flow rechazó el reembolso', pago.id, r.data);
+      } catch (e) {
+        console.error('[cancelar] Error al reembolsar', pago.id, e.message);
+      }
+      if (!ok) {
+        if (procesados === 0) {
+          throw new AppError('No pudimos procesar la devolución, así que la solicitud no se canceló. Intenta de nuevo o escribe a soporte.', 502);
+        }
+        console.error(`[REEMBOLSO PENDIENTE] pago ${pago.id} · $${monto} · solicitud ${solicitud.codigo}`);
+        pendiente += monto;
+        continue;
+      }
+      reembolsado += monto;
+    }
+    procesados++;
+    await prisma.pago.update({ where: { id: pago.id }, data: { estado: 'REEMBOLSADO' } });
+  }
+  return { reembolsado, pendiente };
+}
+
+// El técnico se bajó: la solicitud vuelve a buscar técnico como una copia nueva,
+// para que el siguiente no herede el chat ni el pago (con ellos vería la dirección
+// exacta sin que el cliente haya pagado). Conserva su fecha, y con ella la prioridad.
+async function republicarSolicitud(io, s) {
+  const otros = s.postulaciones.filter(p => p.tecnicoId !== s.tecnicoId);
+  const nueva = await prisma.solicitud.create({
+    data: {
+      codigo: generarCodigo(),
+      usuarioId: s.usuarioId,
+      rubroId: s.rubroId,
+      trabajo: s.trabajo,
+      descripcion: s.descripcion,
+      urgencia: s.urgencia,
+      moBase: s.moBase,
+      matEstimado: s.matEstimado,
+      totalEstimado: s.totalEstimado,
+      latitud: s.latitud,
+      longitud: s.longitud,
+      direccion: s.direccion,
+      comuna: s.comuna,
+      fotosProblema: s.fotosProblema,
+      agendado: s.agendado,
+      fechaAgendada: s.fechaAgendada,
+      bloqueHorario: s.bloqueHorario,
+      createdAt: s.createdAt,
+      estado: otros.length ? 'CON_POSTULANTES' : 'PENDIENTE',
+      postulaciones: {
+        create: otros.map(p => ({ tecnicoId: p.tecnicoId, mensaje: p.mensaje, tiempoEta: p.tiempoEta })),
+      },
+    },
+    include: { usuario: { select: { nombre: true, telefono: true } }, rubro: true },
+  });
+  await notificarTecnicos(io, nueva, { excluirId: s.tecnicoId });
+  return nueva;
+}
+
 exports.cancelar = async (req, res, next) => {
   try {
     const errors = validationResult(req);
@@ -1191,46 +1307,100 @@ exports.cancelar = async (req, res, next) => {
 
     const { motivo } = req.body;
     const { id, rol } = req.user;
+    const { solicitud, esCliente, esTecnico } = await solicitudParaCancelar(req);
 
-    const solicitud = await prisma.solicitud.findUnique({ where: { id: req.params.id } });
-    if (!solicitud) throw new AppError('Solicitud no encontrada', 404);
+    const r = evaluarCancelacion(solicitud, solicitud.pagos, rol);
+    if (!r.permitido) throw new AppError(r.mensaje, r.status);
 
-    const esCliente = rol === 'usuario' && solicitud.usuarioId === id;
-    const esTecnico = rol === 'tecnico' && solicitud.tecnicoId === id;
-    if (!esCliente && !esTecnico) throw new AppError('Sin acceso', 403);
-
-    // 410: ya no hay nada que cancelar (la app limpia la solicitud guardada). Antes
-    // también decía "trabajo en curso" para una solicitud ya cancelada o terminada.
-    if (solicitud.estado === 'CANCELADO') throw new AppError('Esta solicitud ya estaba cancelada', 410);
-    if (solicitud.estado === 'COMPLETADO') throw new AppError('Este trabajo ya está terminado', 410);
-    const estadosCancelables = ['PENDIENTE', 'CON_POSTULANTES', 'CONFIRMADO', 'EN_CAMINO'];
-    if (!estadosCancelables.includes(solicitud.estado)) {
-      throw new AppError('No se puede cancelar un trabajo en curso', 409);
-    }
-
-    await prisma.solicitud.update({
-      where: { id: solicitud.id },
+    // Solo una petición pasa de aquí (doble toque o dos teléfonos): evita devolver dos veces
+    const tomada = await prisma.solicitud.updateMany({
+      where: { id: solicitud.id, estado: solicitud.estado },
       data: { estado: 'CANCELADO', canceladoAt: new Date(), motivoCancelacion: motivo },
     });
+    if (tomada.count === 0) throw new AppError('La solicitud cambió mientras la cancelabas. Vuelve a intentarlo.', 409);
 
+    let reembolsado = 0;
+    let pendiente = 0;
+    try {
+      ({ reembolsado, pendiente } = await devolverPagos(solicitud, r.cargoVisita));
+    } catch (e) {
+      await prisma.solicitud.update({
+        where: { id: solicitud.id },
+        data: { estado: solicitud.estado, canceladoAt: null, motivoCancelacion: null },
+      });
+      throw e;
+    }
+
+    // El cargo de visita sale de lo que pagó el cliente y es íntegro para el técnico
+    if (r.cargoVisita > 0 && solicitud.tecnicoId) {
+      await prisma.pago.create({
+        data: {
+          solicitudId: solicitud.id,
+          tecnicoId: solicitud.tecnicoId,
+          monto: r.cargoVisita,
+          comisionPct: 0,
+          comisionMonto: 0,
+          montoTecnico: r.cargoVisita,
+          metodo: 'flow',
+          tipo: 'cargo_visita',
+          estado: 'LIBERADO',
+          liberadoAt: new Date(),
+        },
+      });
+    }
+
+    await prisma.cancelacion.create({
+      data: {
+        solicitudId: solicitud.id,
+        canceladoPor: rol,
+        autorId: id,
+        tecnicoId: solicitud.tecnicoId,
+        estadoAnterior: solicitud.estado,
+        tardia: r.tardia,
+        cargoVisita: r.cargoVisita,
+        montoReembolsado: reembolsado,
+        motivo,
+      },
+    });
+
+    const pesos = (n) => '$' + Math.round(n).toLocaleString('es-CL');
+    const avisoPendiente = pendiente ? ' Parte de la devolución quedó pendiente: soporte la revisará.' : '';
     // Notificar a la otra parte
     if (esCliente && solicitud.tecnicoId) {
       await notificarTecnico(req.io, solicitud.tecnicoId, {
         tipo: 'trabajo_cancelado',
         titulo: 'Trabajo cancelado',
-        cuerpo: `El cliente canceló "${solicitud.trabajo}". Sin penalización.`,
+        cuerpo: r.cargoVisita
+          ? `El cliente canceló "${solicitud.trabajo}". Se te reconoce un cargo de visita de ${pesos(r.cargoVisita)}.`
+          : `El cliente canceló "${solicitud.trabajo}". Sin costo para ti.`,
+        solicitudId: solicitud.id,
+      });
+    } else if (esTecnico && r.porTarifa) {
+      await notificarUsuario(req.io, solicitud.usuarioId, {
+        tipo: 'trabajo_cancelado',
+        titulo: 'El técnico se retiró',
+        cuerpo: `No se acordó la nueva tarifa. Se cobra el cargo de visita de ${pesos(r.cargoVisita)} y te devolvemos ${pesos(reembolsado)}.${avisoPendiente}`,
         solicitudId: solicitud.id,
       });
     } else if (esTecnico) {
+      const nueva = await republicarSolicitud(req.io, solicitud);
       await notificarUsuario(req.io, solicitud.usuarioId, {
         tipo: 'trabajo_cancelado',
         titulo: 'Técnico canceló el trabajo',
-        cuerpo: `Tu técnico canceló. Te encontraremos otro rápido.`,
+        cuerpo: `${reembolsado ? `Te devolvemos ${pesos(reembolsado)}. ` : ''}Tu solicitud volvió a buscar técnico.${avisoPendiente}`,
         solicitudId: solicitud.id,
+        nuevaSolicitudId: nueva.id,
+        nuevoCodigo: nueva.codigo,
       });
     }
 
-    res.json({ message: 'Solicitud cancelada' });
+    if (!esCliente) {
+      return res.json({ message: 'Trabajo cancelado', cargoVisita: r.cargoVisita });
+    }
+    const message = r.cargoVisita
+      ? `Solicitud cancelada. Cargo de visita ${pesos(r.cargoVisita)}, devolución ${pesos(reembolsado)}.`
+      : reembolsado ? `Solicitud cancelada. Te devolvemos ${pesos(reembolsado)}.` : 'Solicitud cancelada';
+    res.json({ message: message + avisoPendiente, cargoVisita: r.cargoVisita, reembolsado, reembolsoPendiente: pendiente });
   } catch (err) {
     next(err);
   }

@@ -7,7 +7,7 @@ const { authenticate } = require('../middlewares/authenticate');
 const { soloRol } = require('../middlewares/soloRol');
 const { AppError } = require('../utils/AppError');
 const { desglosarPagoCliente } = require('../utils/helpers');
-const { notificarTecnico } = require('../services/notificacionService');
+const { notificarTecnico, notificarUsuario } = require('../services/notificacionService');
 const { crearPago, confirmarPago, reembolsar } = require('../services/flowService');
 
 // ─────────────────────────────────────────────────────────────
@@ -209,6 +209,37 @@ router.post('/webhook/flow', async (req, res, next) => {
 
     if (!pago) return res.status(404).json({ error: 'Pago no encontrado' });
 
+    // Flow puede repetir el aviso: un pago ya retenido, liberado o devuelto no retrocede
+    if (pago.estado !== 'PENDIENTE') return res.json({ ok: true });
+
+    // Terminó de pagar una solicitud que ya se había cancelado: se devuelve completo
+    if (resultado.ok && pago.solicitud.estado === 'CANCELADO') {
+      await prisma.pago.update({
+        where: { id: pago.id },
+        data: { estado: 'EN_ESCROW', escrowAt: new Date(), proveedorData: resultado },
+      });
+      const usuario = await prisma.usuario.findUnique({ where: { id: pago.solicitud.usuarioId }, select: { email: true } });
+      const baseUrl = process.env.BACKEND_URL || 'https://fixya-backend-production.up.railway.app';
+      const devuelto = await reembolsar({
+        commerceTrxId: pago.id,
+        amount:        pago.monto,
+        receiverEmail: usuario.email,
+        urlCallBack:   `${baseUrl}/api/pagos/webhook/flow-refund`,
+      }).catch(() => ({ ok: false }));
+      if (devuelto.ok) {
+        await prisma.pago.update({ where: { id: pago.id }, data: { estado: 'REEMBOLSADO' } });
+        await notificarUsuario(req.io, pago.solicitud.usuarioId, {
+          tipo:        'pago_devuelto',
+          titulo:      'Pago devuelto',
+          cuerpo:      `La solicitud estaba cancelada: te devolvemos $${Math.round(pago.monto).toLocaleString('es-CL')}.`,
+          solicitudId: pago.solicitudId,
+        });
+      } else {
+        console.error(`[REEMBOLSO PENDIENTE] pago ${pago.id} · $${pago.monto} · pagado tras cancelar`);
+      }
+      return res.json({ ok: true });
+    }
+
     if (resultado.ok) {
       // Pago confirmado → pasar a EN_ESCROW
       await prisma.pago.update({
@@ -320,7 +351,7 @@ router.post('/:id/liberar', authenticate, soloRol('usuario'), async (req, res, n
     await notificarTecnico(req.io, pago.tecnicoId, {
       tipo:        'pago_liberado',
       titulo:      '💰 ¡Pago liberado!',
-      cuerpo:      `Se transfirieron $${Math.round(pago.montoTecnico).toLocaleString('es-CL')} a tu cuenta. ¡Buen trabajo!`,
+      cuerpo:      `Tu pago de $${Math.round(pago.montoTecnico).toLocaleString('es-CL')} quedó liberado. Te lo transferiremos a tu cuenta registrada.`,
       solicitudId: pago.solicitudId,
     });
 

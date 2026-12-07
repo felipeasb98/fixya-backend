@@ -1,0 +1,91 @@
+// Política de cancelación (aprobada por el usuario el 2026-12-07).
+// Función pura: dice qué pasa si "rol" cancela ahora, sin tocar la base.
+
+const CARGO_VISITA = 5000;                         // íntegro para el técnico
+const GRACIA_CLIENTE_MS = 5 * 60 * 1000;           // desde que el técnico sale
+const GRACIA_TECNICO_MS = 10 * 60 * 1000;          // desde que entra el pago
+const ANTICIPO_AGENDADO_MS = 12 * 60 * 60 * 1000;  // agendados: libre hasta 12 h antes
+const PLAZO_TARIFA_MS = 10 * 60 * 1000;            // respuesta del cliente al ajuste
+
+const ESTADOS_CANCELABLES = ['PENDIENTE', 'CON_POSTULANTES', 'CONFIRMADO', 'EN_CAMINO'];
+
+const pesos = (n) => '$' + Math.round(n).toLocaleString('es-CL');
+
+// Con el trabajo iniciado el técnico solo puede retirarse si el ajuste de tarifa
+// no prosperó por el cliente: lo rechazó, o no respondió a tiempo.
+function retiroPorTarifa(s, ahora) {
+  if (s.estado !== 'EN_TRABAJO') return false;
+  if (s.modTarifaEstado === 'rechazada') return !!s.modTarifaRechazadaAt;
+  return s.modTarifaEstado === 'pendiente' && !!s.modTarifaAt
+    && ahora - new Date(s.modTarifaAt) >= PLAZO_TARIFA_MS;
+}
+
+function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
+  const no = (status, mensaje) => ({ permitido: false, status, mensaje });
+  // 410: ya no hay nada que cancelar (la app limpia la solicitud guardada)
+  if (solicitud.estado === 'CANCELADO') return no(410, 'Esta solicitud ya estaba cancelada');
+  if (solicitud.estado === 'COMPLETADO') return no(410, 'Este trabajo ya está terminado');
+
+  const porTarifa = rol === 'tecnico' && retiroPorTarifa(solicitud, ahora);
+  if (!porTarifa && !ESTADOS_CANCELABLES.includes(solicitud.estado)) {
+    if (rol === 'tecnico' && solicitud.estado === 'EN_TRABAJO' && solicitud.modTarifaEstado === 'pendiente') {
+      return no(409, 'El cliente tiene 10 minutos para responder el ajuste de tarifa. Espera su respuesta.');
+    }
+    return no(409, 'No se puede cancelar un trabajo en curso. Si hay un problema, escribe a soporte.');
+  }
+
+  const retenidos = pagos.filter(p => p.estado === 'EN_ESCROW');
+  const total = retenidos.reduce((suma, p) => suma + p.monto, 0);
+  // Milisegundos que faltan para el bloque agendado (negativo: ya empezó)
+  const faltaAgenda = solicitud.agendado && solicitud.fechaAgendada
+    ? new Date(solicitud.fechaAgendada) - ahora
+    : null;
+
+  let cargo = 0;
+  let tardia = false;
+  if (total > 0) {
+    if (porTarifa) {
+      cargo = CARGO_VISITA;
+    } else if (rol === 'usuario') {
+      if (solicitud.estado === 'EN_CAMINO') {
+        const salio = solicitud.tecnicoEnCaminoAt;
+        if (salio && ahora - new Date(salio) > GRACIA_CLIENTE_MS) cargo = CARGO_VISITA;
+      } else if (faltaAgenda !== null && faltaAgenda > 0 && faltaAgenda < ANTICIPO_AGENDADO_MS) {
+        // Si la hora ya pasó y el técnico no ha salido, cancelar no cuesta
+        cargo = CARGO_VISITA;
+      }
+    } else if (solicitud.estado === 'EN_CAMINO') {
+      tardia = true;
+    } else if (faltaAgenda !== null) {
+      tardia = faltaAgenda < ANTICIPO_AGENDADO_MS;
+    } else {
+      const entro = retenidos.find(p => p.tipo === 'inicial')?.escrowAt;
+      tardia = !!entro && ahora - new Date(entro) > GRACIA_TECNICO_MS;
+    }
+  }
+  cargo = Math.min(cargo, total);
+  const reembolso = total - cargo;
+
+  // El mensaje del técnico nunca incluye lo que pagó el cliente
+  let mensaje;
+  if (porTarifa) {
+    mensaje = 'Te retiras porque no se acordó la nueva tarifa. No tiene penalización'
+      + (cargo ? ` y se te reconoce el cargo de visita de ${pesos(cargo)}.` : '.');
+  } else if (rol === 'usuario') {
+    if (total === 0) mensaje = 'No se te cobra nada.';
+    else if (cargo === 0) mensaje = `Se te devuelven los ${pesos(reembolso)} completos.`;
+    else mensaje = `Se cobra un cargo de visita de ${pesos(cargo)} y se te devuelven ${pesos(reembolso)}.`;
+  } else {
+    mensaje = (total > 0
+      ? 'El cliente recibe la devolución completa y su solicitud vuelve a buscar técnico.'
+      : 'La solicitud del cliente vuelve a buscar técnico.')
+      + (tardia ? ' Quedará registrada como cancelación tardía.' : ' No tiene penalización.');
+  }
+
+  return { permitido: true, porTarifa, total, cargoVisita: cargo, reembolso, tardia, mensaje };
+}
+
+module.exports = {
+  evaluarCancelacion, CARGO_VISITA, GRACIA_CLIENTE_MS, GRACIA_TECNICO_MS,
+  ANTICIPO_AGENDADO_MS, PLAZO_TARIFA_MS,
+};

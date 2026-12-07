@@ -68,6 +68,7 @@ router.post('/webhook/soporte', [
   body('decision').isIn(['aprobar', 'rechazar']),
 ], ctrl.webhookSoporte);
 
+router.get('/:id/cancelacion', authenticate, ctrl.vistaCancelacion);
 router.patch('/:id/cancelar', authenticate, [
   body('motivo').trim().notEmpty(),
 ], ctrl.cancelar);

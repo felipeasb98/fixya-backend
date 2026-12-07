@@ -141,6 +141,8 @@ model Solicitud {
   moModificada          Float?
   motivoModTarifa       String?
   modTarifaEstado       String?
+  modTarifaAt           DateTime?
+  modTarifaRechazadaAt  DateTime?
   ticketSoporteId       String?
   tarifaDecididoPorId     String?
   tarifaDecididoPorNombre String?
@@ -220,6 +222,23 @@ model Pago {
   updatedAt     DateTime   @updatedAt
 
   @@map("pagos")
+}
+
+// Registro de cada cancelación (para contar las tardías y revisar cobros)
+model Cancelacion {
+  id               String   @id @default(uuid())
+  solicitudId      String
+  canceladoPor     String   // 'usuario' | 'tecnico'
+  autorId          String
+  tecnicoId        String?
+  estadoAnterior   String
+  tardia           Boolean  @default(false)
+  cargoVisita      Float    @default(0)
+  montoReembolsado Float    @default(0)
+  motivo           String?
+  createdAt        DateTime @default(now())
+
+  @@map("cancelaciones")
 }
 
 enum EstadoPago {
