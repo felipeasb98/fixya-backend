@@ -9,6 +9,7 @@ const { soloRol } = require('../middlewares/soloRol');
 const { AppError } = require('../utils/AppError');
 const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
 const { notificarUsuario } = require('../services/notificacionService');
+const { solicitudesVetadas } = require('../utils/vetos');
 
 
 
@@ -29,6 +30,10 @@ router.post('/', authenticate, soloRol('tecnico'), [
     if (!solicitud) throw new AppError('Solicitud no encontrada', 404);
     if (!['PENDIENTE', 'CON_POSTULANTES'].includes(solicitud.estado)) {
       throw new AppError('Esta solicitud ya no acepta postulaciones', 409);
+    }
+
+    if ((await solicitudesVetadas(tecnicoId)).includes(solicitudId)) {
+      throw new AppError('Cancelaste este trabajo, así que no puedes volver a postular', 409);
     }
 
     const tieneRubro = await prisma.tecnicoRubro.findFirst({

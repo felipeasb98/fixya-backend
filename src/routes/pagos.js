@@ -9,6 +9,8 @@ const { AppError } = require('../utils/AppError');
 const { desglosarPagoCliente } = require('../utils/helpers');
 const { notificarTecnico, notificarUsuario } = require('../services/notificacionService');
 const { crearPago, confirmarPago, reembolsar } = require('../services/flowService');
+const { datosReembolso, revisarReembolso } = require('../services/reembolsosService');
+const { AVISO_ACEPTAR_REEMBOLSO } = require('../utils/cancelacion');
 
 // ─────────────────────────────────────────────────────────────
 // POST /api/pagos/iniciar
@@ -227,11 +229,11 @@ router.post('/webhook/flow', async (req, res, next) => {
         urlCallBack:   `${baseUrl}/api/pagos/webhook/flow-refund`,
       }).catch(() => ({ ok: false }));
       if (devuelto.ok) {
-        await prisma.pago.update({ where: { id: pago.id }, data: { estado: 'REEMBOLSADO' } });
+        await prisma.pago.update({ where: { id: pago.id }, data: { estado: 'REEMBOLSADO', ...datosReembolso(devuelto.data, pago.monto) } });
         await notificarUsuario(req.io, pago.solicitud.usuarioId, {
           tipo:        'pago_devuelto',
-          titulo:      'Pago devuelto',
-          cuerpo:      `La solicitud estaba cancelada: te devolvemos $${Math.round(pago.monto).toLocaleString('es-CL')}.`,
+          titulo:      'Devolución en proceso',
+          cuerpo:      `La solicitud estaba cancelada: te devolvemos $${Math.round(pago.monto).toLocaleString('es-CL')}. ${AVISO_ACEPTAR_REEMBOLSO}`,
           solicitudId: pago.solicitudId,
         });
       } else {
@@ -269,15 +271,21 @@ router.post('/webhook/flow', async (req, res, next) => {
 
 // ─────────────────────────────────────────────────────────────
 // POST /api/pagos/webhook/flow-refund
-// Flow llama aquí cuando cambia el estado de una orden de reembolso.
-// Por ahora solo se registra — aplicarResolucionDisputa() ya trata la
-// creación exitosa de la orden (refund/create) como definitiva y marca
-// el Pago como REEMBOLSADO de inmediato, mismo criterio pragmático que
-// se usa con el webhook de pago original.
+// Flow llama aquí cuando el cliente acepta o rechaza una devolución.
+// Solo llega el token: el estado se le pregunta a Flow, así un aviso
+// falso no cambia nada.
 // ─────────────────────────────────────────────────────────────
-router.post('/webhook/flow-refund', async (req, res) => {
-  console.log('[webhook/flow-refund]', req.body);
-  res.json({ ok: true });
+router.post('/webhook/flow-refund', async (req, res, next) => {
+  try {
+    const { token } = req.body;
+    if (typeof token !== 'string' || !token) return res.status(400).json({ error: 'Token requerido' });
+
+    const pago = await prisma.pago.findFirst({ where: { reembolsoToken: token } });
+    if (pago) await revisarReembolso(req.io, pago);
+    else console.log('[webhook/flow-refund] token sin pago asociado');
+
+    res.json({ ok: true });
+  } catch (err) { next(err); }
 });
 
 // ─────────────────────────────────────────────────────────────
@@ -408,8 +416,11 @@ router.get('/historial', authenticate, async (req, res, next) => {
     };
 
     // Referencias del procesador de pago: el técnico no las usa (confirmarPago ya
-    // filtra la respuesta de Flow y no guarda datos de quien pagó)
-    const visibles = rol === 'tecnico' ? pagos.map(({ proveedorData, proveedorId, ...p }) => p) : pagos;
+    // filtra la respuesta de Flow y no guarda datos de quien pagó). El token de la
+    // devolución no sale a ninguna app.
+    const visibles = rol === 'tecnico'
+      ? pagos.map(({ proveedorData, proveedorId, reembolsoToken, reembolsoEstado, reembolsoMonto, ...p }) => p)
+      : pagos.map(({ reembolsoToken, ...p }) => p);
     res.json({ pagos: visibles, resumen });
   } catch (err) { next(err); }
 });

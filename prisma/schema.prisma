@@ -217,6 +217,10 @@ model Pago {
   estado        EstadoPago @default(PENDIENTE)
   proveedorId   String?
   proveedorData Json?
+  // Devolución en Flow: el cliente debe aceptarla (created | accepted | rejected | refunded | canceled)
+  reembolsoToken  String?
+  reembolsoEstado String?
+  reembolsoMonto  Float?
   escrowAt      DateTime?
   liberadoAt    DateTime?
   createdAt     DateTime   @default(now())

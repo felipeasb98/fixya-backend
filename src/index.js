@@ -8,6 +8,7 @@ const morgan = require('morgan');
 
 const { initSocket } = require('./services/socketService');
 const { liberarPagosVencidos } = require('./services/liberarPagosService');
+const { revisarReembolsosAbiertos } = require('./services/reembolsosService');
 const { errorHandler } = require('./middlewares/errorHandler');
 const { rateLimiter } = require('./middlewares/rateLimiter');
 
@@ -93,6 +94,8 @@ server.listen(PORT, () => {
   // cada 15 min mientras el servidor esté vivo, sin necesitar cron externo.
   liberarPagosVencidos(io);
   setInterval(() => liberarPagosVencidos(io), 15 * 60 * 1000);
+  revisarReembolsosAbiertos(io);
+  setInterval(() => revisarReembolsosAbiertos(io), 15 * 60 * 1000);
 });
 
 module.exports = { app, server, io };

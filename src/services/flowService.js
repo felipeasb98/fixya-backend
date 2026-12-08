@@ -80,12 +80,9 @@ async function confirmarPago(token) {
 
 // ── Reembolso ─────────────────────────────────────────────────
 // Nota: refund/create es asíncrono — un code:0 aquí solo confirma que
-// Flow creó la orden de reembolso, no que el dinero ya se devolvió.
-// El estado final llega vía urlCallBack (ver /pagos/webhook/flow-refund).
-// Por ahora tratamos la creación exitosa de la orden como suficiente
-// para marcar el pago REEMBOLSADO — mismo criterio pragmático que ya
-// se usa con el pago original (confirmarPago también se trata como
-// definitivo en el webhook, sin un segundo paso de reconciliación).
+// Flow creó la orden de reembolso, no que el dinero ya se devolvió: quien
+// la recibe debe aceptarla. El pago se marca REEMBOLSADO (ya no es del
+// técnico) y el avance de la devolución se sigue en reembolsosService.js.
 async function reembolsar({ commerceTrxId, amount, receiverEmail, urlCallBack }) {
   const { apiKey, secretKey } = getKeys();
 
@@ -110,4 +107,16 @@ async function reembolsar({ commerceTrxId, amount, receiverEmail, urlCallBack })
   return { ok: res.ok && !data.code, data };
 }
 
-module.exports = { crearPago, confirmarPago, reembolsar };
+// ── Estado de un reembolso (el token lo entrega refund/create) ──
+async function consultarReembolso(token) {
+  const { apiKey, secretKey } = getKeys();
+
+  const params = { apiKey, token };
+  params.s = firmar(params, secretKey);
+
+  const res = await fetch(`${FLOW_API_URL}/refund/getStatus?${new URLSearchParams(params)}`);
+  const data = await res.json();
+  return { ok: res.ok && !data.code, data };
+}
+
+module.exports = { crearPago, confirmarPago, reembolsar, consultarReembolso };
