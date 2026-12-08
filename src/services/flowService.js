@@ -72,6 +72,7 @@ async function confirmarPago(token) {
     ok:            data.status === 2,
     status:        data.status,
     commerceOrder: data.commerceOrder,
+    flowOrder:     data.flowOrder,
     amount:        data.amount,
     fecha:         data.paymentData?.date,
     medio:         data.paymentData?.mediaType,
@@ -83,8 +84,14 @@ async function confirmarPago(token) {
 // Flow creó la orden de reembolso, no que el dinero ya se devolvió: quien
 // la recibe debe aceptarla. El pago se marca REEMBOLSADO (ya no es del
 // técnico) y el avance de la devolución se sigue en reembolsosService.js.
-async function reembolsar({ commerceTrxId, amount, receiverEmail, urlCallBack }) {
+//
+// La transacción original se identifica con el número de orden de Flow (el de
+// la orden pagada, tokenPago = pago.proveedorId): cada reintento de pago crea
+// otra orden con el mismo commerceOrder y Flow rechaza reembolsar por él.
+async function reembolsar({ commerceTrxId, tokenPago, amount, receiverEmail, urlCallBack }) {
   const { apiKey, secretKey } = getKeys();
+
+  const orden = tokenPago ? await confirmarPago(tokenPago) : null;
 
   const params = {
     apiKey,
@@ -92,7 +99,7 @@ async function reembolsar({ commerceTrxId, amount, receiverEmail, urlCallBack })
     receiverEmail,
     amount: Math.round(amount),
     urlCallBack,
-    commerceTrxId,
+    ...(orden?.ok && orden.flowOrder ? { flowTrxId: orden.flowOrder } : { commerceTrxId }),
   };
   params.s = firmar(params, secretKey);
 

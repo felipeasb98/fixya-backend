@@ -673,6 +673,7 @@ async function aplicarResolucionDisputa(io, solicitudId, resolucion, montoReembo
   const baseUrl = process.env.BACKEND_URL || 'https://fixya-backend-production.up.railway.app';
   const resultado = await reembolsar({
     commerceTrxId: pago.id,
+    tokenPago: pago.proveedorId,
     amount: monto,
     receiverEmail: solicitud.usuario.email,
     urlCallBack: `${baseUrl}/api/pagos/webhook/flow-refund`,
@@ -1248,6 +1249,7 @@ async function devolverPagos(solicitud, cargoVisita) {
       try {
         const r = await reembolsar({
           commerceTrxId: pago.id,
+          tokenPago: pago.proveedorId,
           amount: monto,
           receiverEmail: solicitud.usuario.email,
           urlCallBack: `${baseUrl}/api/pagos/webhook/flow-refund`,

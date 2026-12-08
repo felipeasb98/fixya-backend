@@ -259,6 +259,7 @@ async function registrarPagoConfirmado(io, pago, resultado, token) {
     const baseUrl = process.env.BACKEND_URL || 'https://fixya-backend-production.up.railway.app';
     const devuelto = await reembolsar({
       commerceTrxId: pago.id,
+      tokenPago:     token,
       amount:        pago.monto,
       receiverEmail: usuario.email,
       urlCallBack:   `${baseUrl}/api/pagos/webhook/flow-refund`,
