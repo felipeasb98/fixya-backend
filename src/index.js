@@ -9,6 +9,7 @@ const morgan = require('morgan');
 const { initSocket } = require('./services/socketService');
 const { liberarPagosVencidos } = require('./services/liberarPagosService');
 const { revisarReembolsosAbiertos } = require('./services/reembolsosService');
+const { enviarAjustesSinRevision } = require('./services/ajustesService');
 const { errorHandler } = require('./middlewares/errorHandler');
 const { rateLimiter } = require('./middlewares/rateLimiter');
 
@@ -96,6 +97,9 @@ server.listen(PORT, () => {
   setInterval(() => liberarPagosVencidos(io), 15 * 60 * 1000);
   revisarReembolsosAbiertos(io);
   setInterval(() => revisarReembolsosAbiertos(io), 15 * 60 * 1000);
+  // Ajustes de tarifa que soporte no respondió en 15 min: pasan al cliente
+  enviarAjustesSinRevision(io);
+  setInterval(() => enviarAjustesSinRevision(io), 60 * 1000);
 });
 
 module.exports = { app, server, io };

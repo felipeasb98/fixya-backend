@@ -224,6 +224,11 @@ model Pago {
   reembolsoMonto  Float?
   escrowAt      DateTime?
   liberadoAt    DateTime?
+  // Transferencia manual al técnico (no hay Flow Payouts): se registra desde soporte
+  transferidoAt        DateTime?
+  transferidoPorId     String?
+  transferidoPorNombre String?
+  transferenciaRef     String?
   createdAt     DateTime   @default(now())
   updatedAt     DateTime   @updatedAt
 

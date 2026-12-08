@@ -137,7 +137,8 @@ router.post('/adicional/iniciar', authenticate, soloRol('usuario'), [
     if (!pagoInicial) throw new AppError('No existe el pago inicial de esta solicitud', 409);
 
     const pagoAdicionalExistente = await prisma.pago.findFirst({ where: { solicitudId, tipo: 'adicional' } });
-    if (pagoAdicionalExistente && pagoAdicionalExistente.estado === 'EN_ESCROW') {
+    // Tampoco si ya se liberó o devolvió: reabrirlo borraría ese registro
+    if (pagoAdicionalExistente && pagoAdicionalExistente.estado !== 'PENDIENTE') {
       throw new AppError('El adicional ya fue pagado', 409);
     }
 
@@ -407,9 +408,11 @@ router.get('/historial', authenticate, async (req, res, next) => {
     // Referencias del procesador de pago: el técnico no las usa (confirmarPago ya
     // filtra la respuesta de Flow y no guarda datos de quien pagó). El token de la
     // devolución no sale a ninguna app.
+    // Quién registró la transferencia y su referencia tampoco salen a las apps
+    const publicos = pagos.map(({ reembolsoToken, transferidoPorId, transferidoPorNombre, transferenciaRef, ...p }) => p);
     const visibles = rol === 'tecnico'
-      ? pagos.map(({ proveedorData, proveedorId, reembolsoToken, reembolsoEstado, reembolsoMonto, ...p }) => p)
-      : pagos.map(({ reembolsoToken, ...p }) => p);
+      ? publicos.map(({ proveedorData, proveedorId, reembolsoEstado, reembolsoMonto, ...p }) => p)
+      : publicos;
     res.json({ pagos: visibles, resumen });
   } catch (err) { next(err); }
 });

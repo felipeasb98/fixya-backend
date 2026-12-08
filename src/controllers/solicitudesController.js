@@ -8,6 +8,7 @@ const { calcularDistanciaKm } = require('../utils/geo');
 const { ocultarDatosCliente } = require('../utils/direccion');
 const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
 const { crearTicketAjusteTarifa } = require('../services/ticketingProvider');
+const { avisarSoporteAjuste } = require('../services/ajustesService');
 const { reembolsar } = require('../services/flowService');
 const { datosReembolso } = require('../services/reembolsosService');
 const { evaluarCancelacion, AVISO_ACEPTAR_REEMBOLSO } = require('../utils/cancelacion');
@@ -302,7 +303,8 @@ exports.obtener = async (req, res, next) => {
     // Referencias del procesador de pago: el técnico no las usa (confirmarPago ya
     // filtra la respuesta de Flow y no guarda datos de quien pagó). El token de la
     // devolución no sale a ninguna app, y lo devuelto al cliente no es del técnico.
-    solicitud.pagos = solicitud.pagos.map(({ reembolsoToken, ...p }) => p);
+    // Quién registró la transferencia y su referencia son datos del panel de soporte
+    solicitud.pagos = solicitud.pagos.map(({ reembolsoToken, transferidoPorId, transferidoPorNombre, transferenciaRef, ...p }) => p);
     if (rol === 'tecnico') {
       solicitud.pagos = solicitud.pagos.map(({ proveedorData, proveedorId, reembolsoEstado, reembolsoMonto, ...p }) => p);
     }
@@ -800,7 +802,9 @@ exports.solicitarModTarifa = async (req, res, next) => {
         fotosTrabajo: { push: foto },
         // Todo ajuste lo valida soporte antes de llegar al cliente
         modTarifaEstado: 'pendiente_revision',
-        modTarifaAt: null, // los 10 min del cliente corren desde que soporte aprueba
+        // En revisión es la hora de envío (a los 15 min pasa al cliente, ver ajustesService);
+        // al aprobarse se reinicia y desde ahí corren los 10 min del cliente
+        modTarifaAt: new Date(),
         modTarifaRechazadaAt: null,
         totalFinal: nuevoTotal,
         // La decisión de un ajuste anterior no vale para este
@@ -814,6 +818,9 @@ exports.solicitarModTarifa = async (req, res, next) => {
     // ahora mismo (empate → el de cuenta más antigua).
     const asignada = await asignarCasoAutomaticamente(solicitud.id);
     if (asignada) actualizada = asignada;
+
+    // Correo a soporte (sin esperar la respuesta del proveedor)
+    avisarSoporteAjuste(actualizada);
 
     // No se notifica al cliente todavía — queda bloqueado hasta que
     // soporte lo apruebe. Se crea un ticket en la mesa de ayuda externa
@@ -1133,7 +1140,7 @@ exports.responderModTarifa = async (req, res, next) => {
       tipo: decision === 'aceptar' ? 'tarifa_aceptada' : 'tarifa_rechazada',
       titulo: decision === 'aceptar' ? 'Tarifa aceptada ✅' : 'Tarifa rechazada ❌',
       cuerpo: decision === 'aceptar'
-        ? 'El cliente aceptó el nuevo precio. Puedes continuar.'
+        ? 'El cliente aceptó el nuevo precio. Espera el aviso de pago antes de seguir con lo adicional.'
         : 'El cliente rechazó el ajuste de precio.',
       solicitudId: solicitud.id,
     });

@@ -39,6 +39,14 @@ router.patch('/disputas/:id/resolver', [
 ], soporteController.resolverDisputa);
 
 // Consultas de clientes y técnicos (mensajes dentro de la app)
+// Pagos liberados por transferir al técnico (solo administradores: son datos de plata)
+router.get('/transferencias', soloAdmin, soporteController.listarTransferencias);
+router.patch('/transferencias', soloAdmin, [
+  body('pagoIds').isArray({ min: 1, max: 100 }).withMessage('Indica los pagos'),
+  body('pagoIds.*').isString(),
+  body('referencia').optional().isString().isLength({ max: 100 }),
+], soporteController.marcarTransferidos);
+
 router.get('/tickets', ticketsController.soporteListar);
 router.get('/tickets/:id', ticketsController.soporteObtener);
 router.post('/tickets/:id/responder', [

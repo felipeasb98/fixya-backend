@@ -435,6 +435,63 @@ exports.verCuentaTecnico = async (req, res, next) => {
   } catch (err) { next(err); }
 };
 
+// ─────────────────────────────────────────────
+// Transferencias a técnicos. "LIBERADO" es solo un estado: la plata se transfiere
+// a mano, y aquí queda registrado qué ya se transfirió (no mueve dinero).
+// ─────────────────────────────────────────────
+exports.listarTransferencias = async (req, res, next) => {
+  try {
+    const hechas = req.query.estado === 'hechas';
+    const pagos = await prisma.pago.findMany({
+      where: { estado: 'LIBERADO', transferidoAt: hechas ? { not: null } : null },
+      orderBy: hechas ? { transferidoAt: 'desc' } : { liberadoAt: 'asc' },
+      take: hechas ? 100 : 500,
+      select: {
+        id: true, tipo: true, montoTecnico: true, tecnicoId: true, liberadoAt: true,
+        transferidoAt: true, transferidoPorNombre: true, transferenciaRef: true,
+        tecnico: { select: { nombre: true, rut: true, banco: true, tipoCuenta: true, numeroCuenta: true } },
+        solicitud: { select: { id: true, codigo: true, trabajo: true } },
+      },
+    });
+    // El número de cuenta no sale en la lista: se ve con "Ver cuenta" (queda auditado)
+    res.json({
+      pagos: pagos.map(({ tecnico: { numeroCuenta, ...t }, ...p }) => ({ ...p, tecnico: { ...t, cuentaRegistrada: !!numeroCuenta } })),
+    });
+  } catch (err) { next(err); }
+};
+
+exports.marcarTransferidos = async (req, res, next) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return res.status(422).json({ errors: errors.array() });
+
+    const ids = [...new Set(req.body.pagoIds)];
+    const referencia = (req.body.referencia || '').trim() || null;
+    const porMarcar = { id: { in: ids }, estado: 'LIBERADO', transferidoAt: null };
+
+    const pagos = await prisma.pago.findMany({ where: porMarcar });
+    // Todo o nada: si la lista cambió, el monto transferido podría no calzar
+    if (pagos.length !== ids.length) throw new AppError('La lista cambió o ya estaba marcada. Recarga e inténtalo de nuevo.', 409);
+    if (new Set(pagos.map(p => p.tecnicoId)).size > 1) throw new AppError('Marca un técnico a la vez', 422);
+
+    const marcados = await prisma.pago.updateMany({
+      where: porMarcar,
+      data: { transferidoAt: new Date(), transferidoPorId: req.user.id, transferidoPorNombre: req.user.nombre || null, transferenciaRef: referencia },
+    });
+
+    const total = pagos.reduce((suma, p) => suma + p.montoTecnico, 0);
+    console.log(`[AUDIT] soporte ${req.user.id} marcó como transferidos ${marcados.count} pago(s) del técnico ${pagos[0].tecnicoId}`);
+    await notificarTecnico(req.io, pagos[0].tecnicoId, {
+      tipo: 'pago_transferido',
+      titulo: 'Transferencia enviada 💸',
+      cuerpo: `Te transferimos $${Math.round(total).toLocaleString('es-CL')} a tu cuenta registrada.`,
+      solicitudId: pagos[0].solicitudId,
+    });
+
+    res.json({ message: 'Transferencia registrada', cantidad: marcados.count, total });
+  } catch (err) { next(err); }
+};
+
 exports.listarUsuarios = async (_req, res, next) => {
   try {
     const usuarios = await prisma.usuario.findMany({
