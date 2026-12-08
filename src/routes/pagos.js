@@ -355,41 +355,6 @@ router.post('/retorno', async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────
-// POST /api/pagos/:id/liberar
-// Cliente confirma trabajo → se libera el pago al técnico
-// ─────────────────────────────────────────────────────────────
-router.post('/:id/liberar', authenticate, soloRol('usuario'), async (req, res, next) => {
-  try {
-    const pago = await prisma.pago.findUnique({
-      where: { id: req.params.id },
-      include: { solicitud: true },
-    });
-    if (!pago) throw new AppError('Pago no encontrado', 404);
-    if (pago.solicitud.usuarioId !== req.user.id) throw new AppError('Sin acceso', 403);
-    if (pago.estado !== 'EN_ESCROW') throw new AppError('El pago no está en escrow', 409);
-
-    await prisma.pago.update({
-      where: { id: pago.id },
-      data: { estado: 'LIBERADO', liberadoAt: new Date() },
-    });
-
-    await prisma.tecnico.update({
-      where: { id: pago.tecnicoId },
-      data:  { trabajosCompletados: { increment: 1 } },
-    });
-
-    await notificarTecnico(req.io, pago.tecnicoId, {
-      tipo:        'pago_liberado',
-      titulo:      '💰 ¡Pago liberado!',
-      cuerpo:      `Tu pago de $${Math.round(pago.montoTecnico).toLocaleString('es-CL')} quedó liberado. Te lo transferiremos a tu cuenta registrada.`,
-      solicitudId: pago.solicitudId,
-    });
-
-    res.json({ message: 'Pago liberado al técnico', montoLiberado: pago.montoTecnico });
-  } catch (err) { next(err); }
-});
-
-// ─────────────────────────────────────────────────────────────
 // GET /api/pagos/historial
 // ─────────────────────────────────────────────────────────────
 router.get('/historial', authenticate, async (req, res, next) => {
@@ -405,7 +370,7 @@ router.get('/historial', authenticate, async (req, res, next) => {
       orderBy: { createdAt: 'desc' },
       take: 50,
       include: {
-        solicitud: { select: { id: true, codigo: true, trabajo: true, comuna: true, createdAt: true, clienteConfirmoAt: true, disputaEstado: true } },
+        solicitud: { select: { id: true, codigo: true, trabajo: true, comuna: true, createdAt: true, clienteConfirmoAt: true, confirmacionAutomaticaAt: true, disputaEstado: true } },
       },
     });
 
@@ -420,10 +385,12 @@ router.get('/historial', authenticate, async (req, res, next) => {
     inicioSemana.setDate(inicioHoy.getDate() - (diaSemana === 0 ? 6 : diaSemana - 1));
 
     // Lo reembolsado no cuenta como trabajo cobrado
-    const confirmadoDesde = (fecha) => pagos.filter(p =>
-      p.estado !== 'REEMBOLSADO' && p.estado !== 'PENDIENTE' &&
-      p.solicitud?.clienteConfirmoAt && new Date(p.solicitud.clienteConfirmoAt) >= fecha
-    );
+    // Cuenta igual lo que confirmó el cliente y lo que se confirmó solo por plazo
+    const confirmadoDesde = (fecha) => pagos.filter(p => {
+      const confirmadoAt = p.solicitud?.clienteConfirmoAt || p.solicitud?.confirmacionAutomaticaAt;
+      return p.estado !== 'REEMBOLSADO' && p.estado !== 'PENDIENTE' &&
+        confirmadoAt && new Date(confirmadoAt) >= fecha;
+    });
     const confirmadosHoy = confirmadoDesde(inicioHoy);
     const confirmadosSemana = confirmadoDesde(inicioSemana);
     const pendientes = pagos.filter(p => p.estado === 'EN_ESCROW');

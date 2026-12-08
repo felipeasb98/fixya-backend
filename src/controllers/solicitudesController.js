@@ -512,8 +512,7 @@ exports.confirmarTrabajo = async (req, res, next) => {
       data: { estado: 'COMPLETADO', clienteConfirmoAt: new Date() },
     });
 
-    // Liberar el pago (se maneja en pagosController.liberar)
-    // Emitir evento para que el controller de pagos lo procese
+    // El pago lo libera liberarPagosService cuando vence el plazo
     req.io.emit(`pago:liberar:${solicitud.id}`);
 
     await notificarTecnico(req.io, solicitud.tecnicoId, {

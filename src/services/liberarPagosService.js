@@ -1,25 +1,64 @@
 const prisma = require('../lib/prisma');
-const { notificarTecnico } = require('./notificacionService');
+const { notificarTecnico, notificarUsuario } = require('./notificacionService');
 
-// M.O. se libera al técnico 48 hrs después de que el cliente confirma el trabajo
+// M.O. se libera al técnico 48 hrs después de que el cliente confirma el trabajo.
+// Si el cliente no confirma ni reclama, 48 hrs después de que el técnico lo termina.
 const PLAZO_LIBERACION_HORAS = 48;
+
+// ─────────────────────────────────────────────
+// Da por confirmados los trabajos que el cliente dejó
+// sin respuesta todo el plazo. Un reclamo deja la
+// solicitud en DISPUTADO, así que no entra aquí.
+// ─────────────────────────────────────────────
+async function confirmarSinRespuesta(io, limite) {
+  const vencidas = await prisma.solicitud.findMany({
+    where: {
+      estado: 'ESPERANDO_CONF',
+      trabajoFinAt: { lte: limite },
+      pagos: { some: { estado: 'EN_ESCROW' } },
+    },
+  });
+
+  for (const solicitud of vencidas) {
+    // El "where" por estado no pisa una confirmación o un reclamo recién hechos
+    const tomada = await prisma.solicitud.updateMany({
+      where: { id: solicitud.id, estado: 'ESPERANDO_CONF' },
+      data: { estado: 'COMPLETADO', confirmacionAutomaticaAt: new Date() },
+    });
+    if (tomada.count === 0) continue;
+
+    await notificarUsuario(io, solicitud.usuarioId, {
+      tipo: 'confirmacion_automatica',
+      titulo: 'Trabajo dado por confirmado',
+      cuerpo: `Pasaron ${PLAZO_LIBERACION_HORAS} horas sin respuesta sobre "${solicitud.trabajo}": el pago se liberó al técnico.`,
+      solicitudId: solicitud.id,
+    });
+  }
+}
 
 // ─────────────────────────────────────────────
 // Libera automáticamente los pagos en escrow cuyo
 // plazo de confirmación ya venció. Se llama por
 // intervalo desde index.js — no requiere cron externo
 // porque el backend es un proceso Node persistente.
+// Es la única vía de liberación, aparte de soporte
+// al resolver una disputa.
 // ─────────────────────────────────────────────
 async function liberarPagosVencidos(io) {
   try {
     const limite = new Date(Date.now() - PLAZO_LIBERACION_HORAS * 60 * 60 * 1000);
 
+    await confirmarSinRespuesta(io, limite);
+
     const pagos = await prisma.pago.findMany({
       where: {
         estado: 'EN_ESCROW',
         solicitud: {
-          clienteConfirmoAt: { lte: limite },
           estado: { not: 'DISPUTADO' },
+          OR: [
+            { clienteConfirmoAt: { lte: limite } },
+            { confirmacionAutomaticaAt: { not: null } },
+          ],
         },
       },
       include: { solicitud: true },

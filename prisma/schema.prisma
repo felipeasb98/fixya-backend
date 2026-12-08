@@ -134,6 +134,7 @@ model Solicitud {
   trabajoInicioAt       DateTime?
   trabajoFinAt          DateTime?
   clienteConfirmoAt     DateTime?
+  confirmacionAutomaticaAt DateTime? // el cliente no confirmó ni reclamó en el plazo
   canceladoAt           DateTime?
   motivoCancelacion     String?
   reemplazadaPorId      String?  // copia que vuelve a buscar técnico (canceló el técnico)
