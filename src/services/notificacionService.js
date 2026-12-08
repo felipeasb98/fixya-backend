@@ -8,6 +8,7 @@ const {
   connectedUsers,
 } = require('./socketService');
 const { direccionAproximada, coordAproximada } = require('../utils/direccion');
+const { desglosarPagoCliente } = require('../utils/helpers');
 
 
 
@@ -25,7 +26,7 @@ async function notificarTecnicos(io, solicitud, { excluirIds = [] } = {}) {
       disponible: true,
       rubros: { some: { rubroId: solicitud.rubroId } },
     },
-    select: { id: true, fcmToken: true, latitud: true, longitud: true },
+    select: { id: true, fcmToken: true, latitud: true, longitud: true, comisionPct: true },
   });
 
   if (tecnicos.length === 0) return;
@@ -57,12 +58,13 @@ async function notificarTecnicos(io, solicitud, { excluirIds = [] } = {}) {
   });
 
   // Guardar notificación en BD para cada técnico
+  // Cada técnico ve lo que él recibiría, nunca lo que paga el cliente
   await prisma.notificacion.createMany({
-    data: tecnicoIds.map(id => ({
+    data: tecnicos.map(({ id, comisionPct }) => ({
       destinoId: id,
       destinoTipo: 'tecnico',
       titulo: `Nuevo trabajo: ${solicitud.trabajo}`,
-      cuerpo: `${solicitud.urgencia === 'emergencia' ? '🚨 EMERGENCIA · ' : ''}$${Math.round(solicitud.totalEstimado).toLocaleString('es-CL')} · ${solicitud.comuna || 'Sin ubicación'}`,
+      cuerpo: `${solicitud.urgencia === 'emergencia' ? '🚨 EMERGENCIA · ' : ''}$${desglosarPagoCliente(solicitud.totalEstimado, comisionPct ?? 10).alTecnico.toLocaleString('es-CL')} · ${solicitud.comuna || 'Sin ubicación'}`,
       tipo: 'nueva_solicitud',
       data: { solicitudId: solicitud.id },
     })),
