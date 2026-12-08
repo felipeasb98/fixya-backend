@@ -37,8 +37,18 @@ router.post('/iniciar', authenticate, soloRol('usuario'), [
 
     // Verificar si ya hay un pago inicial iniciado
     const pagoExistente = await prisma.pago.findFirst({ where: { solicitudId, tipo: 'inicial' } });
-    if (pagoExistente && pagoExistente.estado === 'EN_ESCROW') {
+    if (pagoExistente && pagoExistente.estado !== 'PENDIENTE') {
       throw new AppError('Esta solicitud ya fue pagada', 409);
+    }
+
+    // Reintento: antes de crear otra orden, preguntar a Flow por la anterior.
+    // Puede estar pagada y que su aviso todavía no haya llegado.
+    if (pagoExistente?.proveedorId) {
+      const anterior = await confirmarPago(pagoExistente.proveedorId);
+      if (anterior.ok) {
+        await registrarPagoConfirmado(req.io, { ...pagoExistente, solicitud }, anterior, pagoExistente.proveedorId);
+        throw new AppError('Tu pago anterior ya quedó aprobado. No tienes que pagar de nuevo.', 409);
+      }
     }
 
     const monto       = solicitud.totalFinal || solicitud.totalEstimado;
@@ -46,11 +56,12 @@ router.post('/iniciar', authenticate, soloRol('usuario'), [
     const comisionPct = solicitud.tecnico?.comisionPct || 10;
     const { alTecnico: montoTecnico, comision: comisionMonto } = desglosarPagoCliente(monto, comisionPct);
 
-    // Crear o actualizar registro de pago
+    // Crear o actualizar registro de pago (sin tocar el estado: si el aviso de Flow
+    // llega justo ahora, no debe volver a PENDIENTE)
     const pago = pagoExistente
       ? await prisma.pago.update({
           where: { id: pagoExistente.id },
-          data: { monto, comisionPct, comisionMonto, montoTecnico, metodo: 'flow', estado: 'PENDIENTE' },
+          data: { monto, comisionPct, comisionMonto, montoTecnico, metodo: 'flow' },
         })
       : await prisma.pago.create({
           data: {
@@ -204,70 +215,80 @@ router.post('/webhook/flow', async (req, res, next) => {
     // Consultar estado real del pago en Flow
     const resultado = await confirmarPago(token);
 
-    const pago = await prisma.pago.findFirst({
+    let pago = await prisma.pago.findFirst({
       where: { proveedorId: token },
       include: { solicitud: true },
     });
+    // Si se reintentó el pago, la orden anterior trae un token que ya no está
+    // guardado: se reconoce por el número de orden, que es el id del pago
+    if (!pago && resultado.commerceOrder) {
+      pago = await prisma.pago.findUnique({
+        where: { id: String(resultado.commerceOrder) },
+        include: { solicitud: true },
+      });
+    }
 
     if (!pago) return res.status(404).json({ error: 'Pago no encontrado' });
 
-    // Flow puede repetir el aviso: un pago ya retenido, liberado o devuelto no retrocede
-    if (pago.estado !== 'PENDIENTE') return res.json({ ok: true });
-
-    // Terminó de pagar una solicitud que ya se había cancelado: se devuelve completo
-    if (resultado.ok && pago.solicitud.estado === 'CANCELADO') {
-      await prisma.pago.update({
-        where: { id: pago.id },
-        data: { estado: 'EN_ESCROW', escrowAt: new Date(), proveedorData: resultado },
-      });
-      const usuario = await prisma.usuario.findUnique({ where: { id: pago.solicitud.usuarioId }, select: { email: true } });
-      const baseUrl = process.env.BACKEND_URL || 'https://fixya-backend-production.up.railway.app';
-      const devuelto = await reembolsar({
-        commerceTrxId: pago.id,
-        amount:        pago.monto,
-        receiverEmail: usuario.email,
-        urlCallBack:   `${baseUrl}/api/pagos/webhook/flow-refund`,
-      }).catch(() => ({ ok: false }));
-      if (devuelto.ok) {
-        await prisma.pago.update({ where: { id: pago.id }, data: { estado: 'REEMBOLSADO', ...datosReembolso(devuelto.data, pago.monto) } });
-        await notificarUsuario(req.io, pago.solicitud.usuarioId, {
-          tipo:        'pago_devuelto',
-          titulo:      'Devolución en proceso',
-          cuerpo:      `La solicitud estaba cancelada: te devolvemos $${Math.round(pago.monto).toLocaleString('es-CL')}. ${AVISO_ACEPTAR_REEMBOLSO}`,
-          solicitudId: pago.solicitudId,
-        });
-      } else {
-        console.error(`[REEMBOLSO PENDIENTE] pago ${pago.id} · $${pago.monto} · pagado tras cancelar`);
-      }
-      return res.json({ ok: true });
-    }
-
-    if (resultado.ok) {
-      // Pago confirmado → pasar a EN_ESCROW
-      await prisma.pago.update({
-        where: { id: pago.id },
-        data: {
-          estado:       'EN_ESCROW',
-          escrowAt:     new Date(),
-          proveedorData: resultado,
-        },
-      });
-
-      // Notificar al técnico que el pago fue recibido
-      if (pago.solicitud.tecnicoId) {
-        const esAdicional = pago.tipo === 'adicional';
-        await notificarTecnico(req.io, pago.solicitud.tecnicoId, {
-          tipo:        esAdicional ? 'pago_adicional_recibido' : 'pago_recibido',
-          titulo:      esAdicional ? '💰 Pago del adicional recibido' : '💰 Pago recibido',
-          cuerpo:      `El cliente pagó $${Math.round(pago.monto).toLocaleString('es-CL')}${esAdicional ? ' por el adicional' : ''}. El dinero se liberará al confirmar el trabajo.`,
-          solicitudId: pago.solicitudId,
-        });
-      }
-    }
+    if (resultado.ok) await registrarPagoConfirmado(req.io, pago, resultado, token);
 
     res.json({ ok: true });
   } catch (err) { next(err); }
 });
+
+// Deja retenido un pago que Flow da por aprobado
+async function registrarPagoConfirmado(io, pago, resultado, token) {
+  // Flow puede repetir el aviso: un pago ya retenido, liberado o devuelto no
+  // retrocede. El "where" por estado impide registrarlo dos veces a la vez.
+  const tomado = await prisma.pago.updateMany({
+    where: { id: pago.id, estado: 'PENDIENTE' },
+    data: { estado: 'EN_ESCROW', escrowAt: new Date(), proveedorData: resultado, proveedorId: token },
+  });
+  if (tomado.count === 0) {
+    // Otra orden del mismo pago también se aprobó: el cliente pagó dos veces
+    const actual = await prisma.pago.findUnique({ where: { id: pago.id }, select: { proveedorId: true } });
+    if (actual?.proveedorId && actual.proveedorId !== token) {
+      console.error(`[PAGO DUPLICADO] pago ${pago.id} · $${pago.monto} · segunda orden aprobada: devolver`);
+    }
+    return;
+  }
+
+  // Terminó de pagar una solicitud que ya se había cancelado: se devuelve completo
+  if (pago.solicitud.estado === 'CANCELADO') {
+    const usuario = await prisma.usuario.findUnique({ where: { id: pago.solicitud.usuarioId }, select: { email: true } });
+    const baseUrl = process.env.BACKEND_URL || 'https://fixya-backend-production.up.railway.app';
+    const devuelto = await reembolsar({
+      commerceTrxId: pago.id,
+      amount:        pago.monto,
+      receiverEmail: usuario.email,
+      urlCallBack:   `${baseUrl}/api/pagos/webhook/flow-refund`,
+    }).catch(() => ({ ok: false }));
+    if (devuelto.ok) {
+      await prisma.pago.update({ where: { id: pago.id }, data: { estado: 'REEMBOLSADO', ...datosReembolso(devuelto.data, pago.monto) } });
+      await notificarUsuario(io, pago.solicitud.usuarioId, {
+        tipo:        'pago_devuelto',
+        titulo:      'Devolución en proceso',
+        cuerpo:      `La solicitud estaba cancelada: te devolvemos $${Math.round(pago.monto).toLocaleString('es-CL')}. ${AVISO_ACEPTAR_REEMBOLSO}`,
+        solicitudId: pago.solicitudId,
+      });
+    } else {
+      console.error(`[REEMBOLSO PENDIENTE] pago ${pago.id} · $${pago.monto} · pagado tras cancelar`);
+    }
+    return;
+  }
+
+  // Notificar al técnico que el pago fue recibido (con lo que él recibe, nunca
+  // lo que pagó el cliente)
+  if (pago.solicitud.tecnicoId) {
+    const esAdicional = pago.tipo === 'adicional';
+    await notificarTecnico(io, pago.solicitud.tecnicoId, {
+      tipo:        esAdicional ? 'pago_adicional_recibido' : 'pago_recibido',
+      titulo:      esAdicional ? '💰 Pago del adicional recibido' : '💰 Pago recibido',
+      cuerpo:      `El cliente pagó${esAdicional ? ' el adicional' : ''}. Tú recibes $${Math.round(pago.montoTecnico).toLocaleString('es-CL')}, que se liberarán al confirmar el trabajo.`,
+      solicitudId: pago.solicitudId,
+    });
+  }
+}
 
 // ─────────────────────────────────────────────────────────────
 // POST /api/pagos/webhook/flow-refund
