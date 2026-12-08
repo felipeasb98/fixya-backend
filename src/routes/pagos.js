@@ -285,7 +285,7 @@ async function registrarPagoConfirmado(io, pago, resultado, token) {
     await notificarTecnico(io, pago.solicitud.tecnicoId, {
       tipo:        esAdicional ? 'pago_adicional_recibido' : 'pago_recibido',
       titulo:      esAdicional ? '💰 Pago del adicional recibido' : '💰 Pago recibido',
-      cuerpo:      `El cliente pagó${esAdicional ? ' el adicional' : ''}. Tú recibes $${Math.round(pago.montoTecnico).toLocaleString('es-CL')}, que se liberarán al confirmar el trabajo.`,
+      cuerpo:      `El cliente pagó${esAdicional ? ' el adicional' : ''}. Tú recibes $${Math.round(pago.montoTecnico).toLocaleString('es-CL')}, que se liberarán 48 horas después de que termines el trabajo.`,
       solicitudId: pago.solicitudId,
     });
   }

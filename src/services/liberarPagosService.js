@@ -1,8 +1,8 @@
 const prisma = require('../lib/prisma');
 const { notificarTecnico, notificarUsuario } = require('./notificacionService');
 
-// M.O. se libera al técnico 48 hrs después de que el cliente confirma el trabajo.
-// Si el cliente no confirma ni reclama, 48 hrs después de que el técnico lo termina.
+// M.O. se libera al técnico 48 hrs después de que termina el trabajo, lo confirme
+// o no el cliente. Un reclamo detiene la liberación.
 const PLAZO_LIBERACION_HORAS = 48;
 
 // ─────────────────────────────────────────────
@@ -37,8 +37,8 @@ async function confirmarSinRespuesta(io, limite) {
 }
 
 // ─────────────────────────────────────────────
-// Libera automáticamente los pagos en escrow cuyo
-// plazo de confirmación ya venció. Se llama por
+// Libera automáticamente los pagos en escrow de
+// trabajos cuyo plazo ya venció. Se llama por
 // intervalo desde index.js — no requiere cron externo
 // porque el backend es un proceso Node persistente.
 // Es la única vía de liberación, aparte de soporte
@@ -55,8 +55,10 @@ async function liberarPagosVencidos(io) {
         estado: 'EN_ESCROW',
         solicitud: {
           estado: { not: 'DISPUTADO' },
+          trabajoFinAt: { lte: limite },
+          // Confirmado por el cliente o por vencimiento del plazo
           OR: [
-            { clienteConfirmoAt: { lte: limite } },
+            { clienteConfirmoAt: { not: null } },
             { confirmacionAutomaticaAt: { not: null } },
           ],
         },

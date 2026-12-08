@@ -470,7 +470,7 @@ exports.trabajoTerminado = async (req, res, next) => {
     await notificarUsuario(req.io, solicitud.usuarioId, {
       tipo: 'confirmar_trabajo',
       titulo: '¿Quedó bien? ✅',
-      cuerpo: 'El técnico dice que terminó. Confirma para liberar el pago.',
+      cuerpo: 'El técnico dice que terminó. Confirma o reporta un problema: en 48 horas el pago se libera al técnico.',
       solicitudId: solicitud.id,
     });
 
@@ -532,8 +532,8 @@ exports.confirmarTrabajo = async (req, res, next) => {
 // Cliente abre una disputa (trabajo mal ejecutado) — en
 // cualquier momento mientras el pago siga retenido en escrow:
 // desde que el técnico marca el trabajo como terminado
-// (ESPERANDO_CONF) hasta que el pago se libera (incluso ya
-// confirmado, dentro de las 48 hrs de espera).
+// (ESPERANDO_CONF) hasta que el pago se libera, 48 hrs
+// después de terminado (aunque ya lo haya confirmado).
 // ─────────────────────────────────────────────
 exports.abrirDisputa = async (req, res, next) => {
   try {
