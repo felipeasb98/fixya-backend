@@ -1296,6 +1296,8 @@ async function republicarSolicitud(io, s) {
     },
     include: { usuario: { select: { nombre: true, telefono: true } }, rubro: true },
   });
+  // Enlace desde la original: la app del cliente la sigue aunque haya estado cerrada
+  await prisma.solicitud.update({ where: { id: s.id }, data: { reemplazadaPorId: nueva.id } });
   await notificarTecnicos(io, nueva, { excluirId: s.tecnicoId });
   return nueva;
 }

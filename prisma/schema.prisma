@@ -136,6 +136,7 @@ model Solicitud {
   clienteConfirmoAt     DateTime?
   canceladoAt           DateTime?
   motivoCancelacion     String?
+  reemplazadaPorId      String?  // copia que vuelve a buscar técnico (canceló el técnico)
   materialesConfirmados Boolean         @default(false)
   reporteFaltante       String?
   moModificada          Float?
