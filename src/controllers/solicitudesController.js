@@ -1236,6 +1236,7 @@ async function devolverPagos(solicitud, cargoVisita) {
     const monto = pago.monto - descuento;
     if (monto > 0) {
       let ok = false;
+      let motivoFlow = '';
       try {
         const r = await reembolsar({
           commerceTrxId: pago.id,
@@ -1244,13 +1245,19 @@ async function devolverPagos(solicitud, cargoVisita) {
           urlCallBack: `${baseUrl}/api/pagos/webhook/flow-refund`,
         });
         ok = r.ok;
-        if (!ok) console.error('[cancelar] Flow rechazó el reembolso', pago.id, r.data);
+        if (!ok) {
+          motivoFlow = `${r.data?.code ?? ''} ${r.data?.message ?? ''}`.trim();
+          console.error('[cancelar] Flow rechazó el reembolso', pago.id, r.data);
+        }
       } catch (e) {
+        motivoFlow = e.message;
         console.error('[cancelar] Error al reembolsar', pago.id, e.message);
       }
       if (!ok) {
         if (procesados === 0) {
-          throw new AppError('No pudimos procesar la devolución, así que la solicitud no se canceló. Intenta de nuevo o escribe a soporte.', 502);
+          // Solo en pruebas: mostrar lo que respondió Flow, para no depender del log
+          const detalle = process.env.FLOW_ENV !== 'production' && motivoFlow ? ` [Pruebas, Flow: ${motivoFlow}]` : '';
+          throw new AppError('No pudimos procesar la devolución, así que la solicitud no se canceló. Intenta de nuevo o escribe a soporte.' + detalle, 502);
         }
         console.error(`[REEMBOLSO PENDIENTE] pago ${pago.id} · $${monto} · solicitud ${solicitud.codigo}`);
         pendiente += monto;
