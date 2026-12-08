@@ -457,6 +457,8 @@ exports.trabajoTerminado = async (req, res, next) => {
     if (solicitud.estado !== 'EN_TRABAJO') throw new AppError('Estado inválido', 409);
 
     const { fotosCierre } = req.body;
+    // Un ajuste sin resolver queda sin efecto al terminar: se paga lo acordado
+    const ajusteSinResolver = ['pendiente_revision', 'pendiente'].includes(solicitud.modTarifaEstado);
 
     const actualizada = await prisma.solicitud.update({
       where: { id: solicitud.id },
@@ -464,6 +466,7 @@ exports.trabajoTerminado = async (req, res, next) => {
         estado: 'ESPERANDO_CONF',
         trabajoFinAt: new Date(),
         fotosCierre: limpiarUrlsFotos(fotosCierre),
+        ...(ajusteSinResolver ? { modTarifaEstado: 'anulada', moModificada: null, totalFinal: null } : {}),
       },
     });
 
@@ -765,6 +768,12 @@ exports.solicitarModTarifa = async (req, res, next) => {
     const solicitud = await getSolicitudTecnico(req.params.id, req.user.id);
 
     if (solicitud.estado !== 'EN_TRABAJO') throw new AppError('Solo puedes modificar tarifa durante el trabajo', 409);
+    // Uno a la vez, y ninguno después de uno aceptado (el adicional se cobra una sola vez
+    // y un rechazo posterior borraría el valor ya acordado)
+    if (['pendiente_revision', 'pendiente'].includes(solicitud.modTarifaEstado)) {
+      throw new AppError('Ya tienes un ajuste esperando respuesta', 409);
+    }
+    if (solicitud.modTarifaEstado === 'aceptada') throw new AppError('Ya hay un ajuste aceptado para este trabajo', 409);
 
     const tecnico = await prisma.tecnico.findUnique({
       where: { id: req.user.id },
@@ -774,60 +783,55 @@ exports.solicitarModTarifa = async (req, res, next) => {
     // trabajo (M.O. + materiales) × (1 + comisión). Ver desglosarPagoCliente.
     const nuevoTotal = Math.round((moModificada + (solicitud.matEstimado || 0)) * (1 + tecnico.comisionPct / 100));
 
-    // Si el nuevo monto sube 30% o más respecto al trabajo original
-    // (M.O. + materiales, sin comisión), requiere validación humana de
-    // FixYa antes de llegar al cliente. Bajo ese umbral, pasa directo.
+    // El ajuste es solo para trabajos que se complican: el valor sube y va con
+    // una foto que soporte pueda revisar.
+    if (moModificada <= (solicitud.moBase || 0)) throw new AppError('El nuevo valor debe ser mayor al acordado', 422);
+    const [foto] = limpiarUrlsFotos([fotoDificultad], 1);
+    if (!foto) throw new AppError('Falta la foto de la complicación. Súbela de nuevo.', 422);
+
     const original = (solicitud.moBase || 0) + (solicitud.matEstimado || 0);
-    const aumentoPct = original > 0 ? (moModificada - original) / original : 0;
-    const requiereRevision = aumentoPct >= 0.30;
+    const aumentoPct = original > 0 ? (moModificada - (solicitud.moBase || 0)) / original : 0;
 
     let actualizada = await prisma.solicitud.update({
       where: { id: solicitud.id },
       data: {
         moModificada,
         motivoModTarifa,
-        ...(fotoDificultad ? { fotosTrabajo: { push: fotoDificultad } } : {}),
-        modTarifaEstado: requiereRevision ? 'pendiente_revision' : 'pendiente',
-        // Desde aquí corren los 10 min del cliente (con revisión, desde que soporte aprueba)
-        modTarifaAt: requiereRevision ? null : new Date(),
+        fotosTrabajo: { push: foto },
+        // Todo ajuste lo valida soporte antes de llegar al cliente
+        modTarifaEstado: 'pendiente_revision',
+        modTarifaAt: null, // los 10 min del cliente corren desde que soporte aprueba
         modTarifaRechazadaAt: null,
         totalFinal: nuevoTotal,
+        // La decisión de un ajuste anterior no vale para este
+        tarifaDecididoPorId: null,
+        tarifaDecididoPorNombre: null,
+        tarifaDecididoAt: null,
       },
     });
 
-    if (requiereRevision) {
-      // Auto-asignar al agente de soporte con menos casos activos
-      // ahora mismo (empate → el de cuenta más antigua).
-      const asignada = await asignarCasoAutomaticamente(solicitud.id);
-      if (asignada) actualizada = asignada;
+    // Auto-asignar al agente de soporte con menos casos activos
+    // ahora mismo (empate → el de cuenta más antigua).
+    const asignada = await asignarCasoAutomaticamente(solicitud.id);
+    if (asignada) actualizada = asignada;
 
-      // No se notifica al cliente todavía — queda bloqueado hasta que
-      // soporte lo apruebe. Se crea un ticket en la mesa de ayuda externa
-      // (ver services/ticketingProvider.js); si no está configurada
-      // todavía, queda pendiente para revisar manualmente vía Railway.
-      const ticketId = await crearTicketAjusteTarifa({ solicitud: actualizada, tecnico, aumentoPct: aumentoPct * 100 });
-      if (ticketId) {
-        actualizada = await prisma.solicitud.update({
-          where: { id: solicitud.id },
-          data: { ticketSoporteId: ticketId },
-        });
-      }
-      console.log(`[ModTarifa] Solicitud ${solicitud.id} requiere revisión humana — aumento ${(aumentoPct * 100).toFixed(1)}%${ticketId ? ` — ticket ${ticketId}` : ''}`);
-    } else {
-      await notificarUsuario(req.io, solicitud.usuarioId, {
-        tipo: 'mod_tarifa',
-        titulo: 'Cambio de tarifa solicitado ⚠️',
-        cuerpo: `El técnico solicita ajustar la tarifa. Nuevo total estimado: $${Math.round(nuevoTotal).toLocaleString('es-CL')}`,
-        solicitudId: solicitud.id,
+    // No se notifica al cliente todavía — queda bloqueado hasta que
+    // soporte lo apruebe. Se crea un ticket en la mesa de ayuda externa
+    // (ver services/ticketingProvider.js); si no está configurada
+    // todavía, queda pendiente para revisar en el panel de soporte.
+    const ticketId = await crearTicketAjusteTarifa({ solicitud: actualizada, tecnico, aumentoPct: aumentoPct * 100 });
+    if (ticketId) {
+      actualizada = await prisma.solicitud.update({
+        where: { id: solicitud.id },
+        data: { ticketSoporteId: ticketId },
       });
     }
+    console.log(`[ModTarifa] Solicitud ${solicitud.id} en revisión — aumento ${(aumentoPct * 100).toFixed(1)}%${ticketId ? ` — ticket ${ticketId}` : ''}`);
 
     res.json({
-      message: requiereRevision
-        ? 'Tu ajuste supera el 30% del valor original y requiere validación de FixYa antes de llegar al cliente.'
-        : 'Modificación enviada al cliente',
+      message: 'FixYa revisará tu ajuste antes de enviarlo al cliente.',
       solicitud: actualizada,
-      requiereRevision,
+      requiereRevision: true,
     });
   } catch (err) {
     next(err);
@@ -861,6 +865,8 @@ async function aplicarDecisionTarifa(io, solicitudId, decision, decididoPor = nu
   } : {};
 
   if (decision === 'aprobar') {
+    if (solicitud.estado !== 'EN_TRABAJO') throw new AppError('El trabajo ya no está en curso: solo se puede rechazar', 409);
+
     const actualizada = await prisma.solicitud.update({
       where: { id: solicitud.id },
       data: { modTarifaEstado: 'pendiente', modTarifaAt: new Date(), ...auditoria },
@@ -870,6 +876,12 @@ async function aplicarDecisionTarifa(io, solicitudId, decision, decididoPor = nu
       tipo: 'mod_tarifa',
       titulo: 'Cambio de tarifa solicitado ⚠️',
       cuerpo: `El técnico solicita ajustar la tarifa. Nuevo total estimado: $${Math.round(solicitud.totalFinal).toLocaleString('es-CL')}`,
+      solicitudId: solicitud.id,
+    });
+    await notificarTecnico(io, solicitud.tecnicoId, {
+      tipo: 'tarifa_aprobada',
+      titulo: 'FixYa aprobó tu ajuste ✅',
+      cuerpo: 'Ahora decide el cliente: tiene 10 minutos para responder.',
       solicitudId: solicitud.id,
     });
 
@@ -884,7 +896,7 @@ async function aplicarDecisionTarifa(io, solicitudId, decision, decididoPor = nu
   await notificarTecnico(io, solicitud.tecnicoId, {
     tipo: 'tarifa_rechazada',
     titulo: 'Ajuste no aprobado ❌',
-    cuerpo: 'FixYa no validó este ajuste de tarifa. Contacta a soporte si tienes dudas.',
+    cuerpo: 'FixYa no validó este ajuste: se mantiene el valor acordado. Contacta a soporte si tienes dudas.',
     solicitudId: solicitud.id,
   });
 
@@ -892,10 +904,9 @@ async function aplicarDecisionTarifa(io, solicitudId, decision, decididoPor = nu
 }
 
 // ─────────────────────────────────────────────
-// Soporte aprueba/rechaza un ajuste de tarifa que
-// superó el 30% — protegido con clave compartida
-// hasta que exista un canal/rol de soporte real.
-// Uso manual/operativo directo (curl, Railway).
+// Soporte aprueba/rechaza un ajuste de tarifa —
+// protegido con clave compartida. Uso manual/operativo
+// directo (curl, Railway); lo normal es el panel de soporte.
 // ─────────────────────────────────────────────
 exports.revisarModTarifa = async (req, res, next) => {
   try {

@@ -172,7 +172,8 @@ exports.listarTarifas = async (req, res, next) => {
       // Un agente (no admin) solo ve los casos asignados a él.
       if (!req.user.esAdmin) where.asignadoAId = req.user.id;
     } else if (estado === 'resueltos') {
-      where.modTarifaEstado = { in: ['pendiente', 'rechazada'] };
+      // 'aceptada' y 'anulada' incluidas: antes un caso aprobado desaparecía al aceptarlo el cliente
+      where.modTarifaEstado = { in: ['pendiente', 'aceptada', 'rechazada', 'anulada'] };
       where.tarifaDecididoAt = { not: null };
       // Un agente (no admin) solo ve las que él mismo decidió.
       if (!req.user.esAdmin) where.tarifaDecididoPorId = req.user.id;

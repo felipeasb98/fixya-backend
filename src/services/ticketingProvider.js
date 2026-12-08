@@ -19,14 +19,14 @@ if (!habilitado) {
   console.warn('[ticketingProvider] FRESHDESK_DOMAIN/FRESHDESK_API_KEY no configurados — los ajustes que requieran revisión quedarán pendientes sin crear ticket (revisar manualmente vía Railway).');
 }
 
-// ── Crea el ticket cuando un ajuste de tarifa supera el 30% ──
+// ── Crea el ticket de cada ajuste de tarifa (todos los revisa soporte) ──
 // Si el técnico subió foto de respaldo (fotosTrabajo), va adjunta de
 // verdad al ticket — sin eso, quien aprueba no puede ver el problema.
 async function crearTicketAjusteTarifa({ solicitud, tecnico, aumentoPct }) {
   if (!habilitado) return null;
 
   const original = Math.round((solicitud.moBase || 0) + (solicitud.matEstimado || 0));
-  const propuesto = Math.round(solicitud.moModificada || 0);
+  const propuesto = Math.round((solicitud.moModificada || 0) + (solicitud.matEstimado || 0));
   const fmt = (n) => '$' + n.toLocaleString('es-CL');
 
   const auth = Buffer.from(`${FRESHDESK_API_KEY}:X`).toString('base64');
