@@ -16,13 +16,44 @@ const anulable = (pago, ahora = new Date()) =>
 
 const ESTADOS_CANCELABLES = ['PENDIENTE', 'CON_POSTULANTES', 'CONFIRMADO', 'EN_CAMINO'];
 
-// "No llegó": pasados 30 min de la hora estimada de llegada, cancelar no cuesta
+// "No llegó": pasados 30 min de la hora de llegada, cancelar no cuesta
 const MARGEN_NO_LLEGO_MS = 30 * 60 * 1000;
 const ETA_POR_DEFECTO_MIN = 15;
-function noLlegoDesde(s) {
-  if (s.estado !== 'EN_CAMINO' || !s.tecnicoEnCaminoAt) return null;
-  const eta = s.postulaciones?.find(p => p.tecnicoId === s.tecnicoId)?.tiempoEta || ETA_POR_DEFECTO_MIN;
-  return new Date(new Date(s.tecnicoEnCaminoAt).getTime() + eta * 60 * 1000 + MARGEN_NO_LLEGO_MS);
+
+const postulacionElegida = (s) => s.postulaciones?.find(p => p.tecnicoId === s.tecnicoId);
+const viajeMs = (p) => (p?.tiempoEta || ETA_POR_DEFECTO_MIN) * 60 * 1000;
+const pagadoAt = (pagos) => pagos?.find(p => p.tipo === 'inicial' && p.escrowAt)?.escrowAt;
+
+// "08:00–12:00" → duración del bloque agendado
+function duracionBloqueMs(bloque) {
+  const m = String(bloque || '').match(/(\d{1,2}):(\d{2})\D+(\d{1,2}):(\d{2})/);
+  return m ? Math.max(0, (m[3] * 60 + +m[4]) - (m[1] * 60 + +m[2])) * 60 * 1000 : 0;
+}
+
+// Hora a la que el técnico elegido dijo que llega (pedidos inmediatos). Si el pago
+// entró tarde y ya no alcanzaba, se corre: nunca antes del pago más el viaje.
+function horaLlegada(s, pagos = s.pagos) {
+  const p = s.tecnicoId ? postulacionElegida(s) : null;
+  const pagado = pagadoAt(pagos);
+  if (s.agendado || !p?.llegadaAt || !pagado) return null;
+  return new Date(Math.max(new Date(p.llegadaAt).getTime(), new Date(pagado).getTime() + viajeMs(p)));
+}
+
+function noLlegoDesde(s, pagos = s.pagos) {
+  if (!['CONFIRMADO', 'EN_CAMINO'].includes(s.estado)) return null;
+  let hora = horaLlegada(s, pagos);
+  const pagado = pagadoAt(pagos);
+  // Agendado: el final del bloque (o el pago más el viaje, si entró más tarde)
+  if (!hora && s.agendado && s.fechaAgendada && pagado) {
+    hora = new Date(Math.max(
+      new Date(s.fechaAgendada).getTime() + duracionBloqueMs(s.bloqueHorario),
+      new Date(pagado).getTime() + viajeMs(postulacionElegida(s))));
+  }
+  // Sin hora comprometida (postulaciones antiguas): desde que salió
+  if (!hora && s.estado === 'EN_CAMINO' && s.tecnicoEnCaminoAt) {
+    hora = new Date(new Date(s.tecnicoEnCaminoAt).getTime() + viajeMs(postulacionElegida(s)));
+  }
+  return hora ? new Date(hora.getTime() + MARGEN_NO_LLEGO_MS) : null;
 }
 
 // Flow no devuelve la plata sola: quien la recibe tiene que aceptarla
@@ -71,11 +102,14 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
     if (porTarifa) {
       cargo = CARGO_VISITA;
     } else if (rol === 'usuario') {
-      if (solicitud.estado === 'EN_CAMINO') {
+      // Pasada la hora de llegada, haya salido o no, no se cobra
+      const limite = noLlegoDesde(solicitud, pagos);
+      noLlego = !!limite && ahora >= limite;
+      if (noLlego) {
+        cargo = 0;
+      } else if (solicitud.estado === 'EN_CAMINO') {
         const salio = solicitud.tecnicoEnCaminoAt;
-        const limite = noLlegoDesde(solicitud);
-        noLlego = !!limite && ahora >= limite;
-        if (!noLlego && salio && ahora - new Date(salio) > GRACIA_CLIENTE_MS) cargo = CARGO_VISITA;
+        if (salio && ahora - new Date(salio) > GRACIA_CLIENTE_MS) cargo = CARGO_VISITA;
       } else if (faltaAgenda !== null && faltaAgenda > 0 && faltaAgenda < ANTICIPO_AGENDADO_MS) {
         // Si la hora ya pasó y el técnico no ha salido, cancelar no cuesta
         cargo = CARGO_VISITA;
@@ -121,6 +155,6 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
 }
 
 module.exports = {
-  evaluarCancelacion, noLlegoDesde, anulable, CARGO_VISITA, GRACIA_CLIENTE_MS, GRACIA_TECNICO_MS,
+  evaluarCancelacion, horaLlegada, noLlegoDesde, anulable, CARGO_VISITA, GRACIA_CLIENTE_MS, GRACIA_TECNICO_MS,
   ANTICIPO_AGENDADO_MS, PLAZO_TARIFA_MS, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA,
 };

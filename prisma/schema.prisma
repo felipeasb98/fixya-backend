@@ -200,7 +200,8 @@ model Postulacion {
   tecnicoId   String
   tecnico     Tecnico   @relation(fields: [tecnicoId], references: [id])
   mensaje     String?
-  tiempoEta   Int?
+  tiempoEta   Int?      // minutos de viaje según Google Maps al postular
+  llegadaAt   DateTime? // hora a la que dijo que puede llegar (pedidos inmediatos)
   estado      String    @default("pendiente")
   createdAt   DateTime  @default(now())
 

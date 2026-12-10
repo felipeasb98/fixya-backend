@@ -17,14 +17,16 @@ const { tecnicosOcupados, MSJ_OCUPADO } = require('../utils/ocupado');
 // POST /api/postulaciones — Técnico se postula
 router.post('/', authenticate, soloRol('tecnico'), [
   body('solicitudId').notEmpty(),
-  body('tiempoEta').optional().isInt({ min: 1, max: 120 }),
+  body('tiempoEta').optional().isInt({ min: 1, max: 720 }),
+  body('llegadaAt').optional().isISO8601(),
   body('mensaje').optional().trim(),
 ], async (req, res, next) => {
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) return res.status(422).json({ errors: errors.array() });
 
-    const { solicitudId, tiempoEta, mensaje } = req.body;
+    const { solicitudId, mensaje } = req.body;
+    const tiempoEta = req.body.tiempoEta ? Number(req.body.tiempoEta) : undefined;
     const tecnicoId = req.user.id;
 
     const solicitud = await prisma.solicitud.findUnique({ where: { id: solicitudId } });
@@ -54,10 +56,25 @@ router.post('/', authenticate, soloRol('tecnico'), [
       if (!secVigente(t)) throw new AppError('Este trabajo requiere certificación SEC vigente', 403);
     }
 
+    // Pedido inmediato: el técnico dice a qué hora llega, y no puede ser antes de
+    // lo que demora el viaje (la app lo calcula con Google Maps; 5 min de holgura
+    // por lo que tarda en enviarlo)
+    let llegadaAt = null;
+    if (!solicitud.agendado) {
+      llegadaAt = req.body.llegadaAt ? new Date(req.body.llegadaAt) : null;
+      if (!llegadaAt || !tiempoEta) throw new AppError('Indica a qué hora puedes llegar', 422);
+      if (llegadaAt.getTime() < Date.now() + (tiempoEta - 5) * 60000) {
+        throw new AppError(`No alcanzas a llegar a esa hora: son ${tiempoEta} min de viaje`, 422);
+      }
+      if (llegadaAt.getTime() > Date.now() + 12 * 60 * 60000) {
+        throw new AppError('La hora de llegada puede ser máximo en 12 horas', 422);
+      }
+    }
+
     const postulacion = await prisma.postulacion.upsert({
       where: { solicitudId_tecnicoId: { solicitudId, tecnicoId } },
-      update: { tiempoEta, mensaje },
-      create: { solicitudId, tecnicoId, tiempoEta, mensaje },
+      update: { tiempoEta, llegadaAt, mensaje },
+      create: { solicitudId, tecnicoId, tiempoEta, llegadaAt, mensaje },
       include: {
         tecnico: {
           select: {
@@ -120,7 +137,11 @@ router.get('/solicitud/:solicitudId', authenticate, soloRol('usuario'), async (r
       total: solicitud.totalFinal || solicitud.totalEstimado, // monto de ESTE pedido
       postulaciones: postulaciones.filter(p => !ocupados.has(p.tecnicoId)).map(p => {
         const { secVencimiento, ...tec } = p.tecnico;
-        return { ...p, tecnico: { ...tec, secVerificado: secVigente(p.tecnico) } };
+        // Si ya no alcanza a la hora que dijo, se muestra desde ahora más el viaje
+        const llegadaEstimada = !solicitud.agendado && p.llegadaAt
+          ? new Date(Math.max(p.llegadaAt.getTime(), Date.now() + (p.tiempoEta || 0) * 60000))
+          : null;
+        return { ...p, llegadaEstimada, tecnico: { ...tec, secVerificado: secVigente(p.tecnico) } };
       }),
     });
   } catch (err) { next(err); }

@@ -10,7 +10,7 @@ const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
 const { crearTicketAjusteTarifa } = require('../services/ticketingProvider');
 const { avisarSoporteAjuste } = require('../services/ajustesService');
 const { tarjetaDe, devolver, prepararPagoAdicional, cobrarConTarjeta } = require('../services/cobrosService');
-const { evaluarCancelacion, noLlegoDesde, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA } = require('../utils/cancelacion');
+const { evaluarCancelacion, horaLlegada, noLlegoDesde, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA } = require('../utils/cancelacion');
 const { solicitudesVetadas, tecnicosQueCancelaron } = require('../utils/vetos');
 const { tecnicosOcupados } = require('../utils/ocupado');
 
@@ -299,7 +299,9 @@ exports.obtener = async (req, res, next) => {
       throw new AppError('Sin acceso a esta solicitud', 403);
     }
 
-    // Desde cuándo el cliente puede cancelar sin costo porque el técnico no llegó
+    // Hora de llegada del técnico elegido, y desde cuándo el cliente puede
+    // cancelar sin costo porque no llegó
+    if (esCliente || esTecnico) solicitud.llegadaComprometidaAt = horaLlegada(solicitud);
     if (esCliente) solicitud.noLlegoDesde = noLlegoDesde(solicitud);
 
     // Simétrico: el cliente recibe el teléfono del técnico solo con el pago ya en escrow
@@ -1378,7 +1380,7 @@ async function republicarSolicitud(io, s) {
       createdAt: s.createdAt,
       estado: otros.length ? 'CON_POSTULANTES' : 'PENDIENTE',
       postulaciones: {
-        create: otros.map(p => ({ tecnicoId: p.tecnicoId, mensaje: p.mensaje, tiempoEta: p.tiempoEta })),
+        create: otros.map(p => ({ tecnicoId: p.tecnicoId, mensaje: p.mensaje, tiempoEta: p.tiempoEta, llegadaAt: p.llegadaAt })),
       },
     },
     include: { usuario: { select: { nombre: true, telefono: true } }, rubro: true },
