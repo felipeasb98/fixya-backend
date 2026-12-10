@@ -10,6 +10,7 @@ const { AppError } = require('../utils/AppError');
 const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
 const { notificarUsuario } = require('../services/notificacionService');
 const { solicitudesVetadas } = require('../utils/vetos');
+const { tecnicosOcupados, MSJ_OCUPADO } = require('../utils/ocupado');
 
 
 
@@ -40,6 +41,11 @@ router.post('/', authenticate, soloRol('tecnico'), [
       where: { tecnicoId, rubroId: solicitud.rubroId },
     });
     if (!tieneRubro) throw new AppError('No tienes el rubro requerido', 403);
+
+    // Con un trabajo inmediato asignado solo puede tomar agendados
+    if (!solicitud.agendado && (await tecnicosOcupados([tecnicoId])).has(tecnicoId)) {
+      throw new AppError(MSJ_OCUPADO, 409);
+    }
 
     // Trabajos SEC: solo con certificación vigente (antes el filtro estaba solo en
     // la lista de disponibles y se podía postular directo por la API)
@@ -102,9 +108,16 @@ router.get('/solicitud/:solicitudId', authenticate, soloRol('usuario'), async (r
       orderBy: { createdAt: 'asc' },
     });
 
+    // Para un pedido inmediato no se ofrece a quien ya tomó otro inmediato. No se
+    // borra su postulación: vuelve a aparecer si ese trabajo se cae o termina.
+    const eligiendo = ['PENDIENTE', 'CON_POSTULANTES'].includes(solicitud.estado);
+    const ocupados = eligiendo && !solicitud.agendado
+      ? await tecnicosOcupados(postulaciones.map(p => p.tecnicoId))
+      : new Set();
+
     // La insignia SEC solo si está vigente (no vencida)
     res.json({
-      postulaciones: postulaciones.map(p => {
+      postulaciones: postulaciones.filter(p => !ocupados.has(p.tecnicoId)).map(p => {
         const { secVencimiento, ...tec } = p.tecnico;
         return { ...p, tecnico: { ...tec, secVerificado: secVigente(p.tecnico) } };
       }),

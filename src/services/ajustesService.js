@@ -1,12 +1,13 @@
 const prisma = require('../lib/prisma');
 const { notificarUsuario, notificarTecnico } = require('./notificacionService');
 const { enviarEmail } = require('./emailService');
-const { SIN_REVISION } = require('../utils/cancelacion');
 
 // Soporte tiene que responder cada ajuste de tarifa. Si pasan 15 minutos sin
 // respuesta se salta la revisión y se le pregunta directo al cliente
 // (decidido por el usuario el 2026-12-08).
 const PLAZO_REVISION_MIN = 15;
+// Queda en tarifaDecididoPorNombre; la app y el panel lo reconocen por este texto
+const SIN_REVISION = 'Sin respuesta de soporte';
 
 const escapar = (s) => String(s == null ? '' : s)
   .replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

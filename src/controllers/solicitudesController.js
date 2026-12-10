@@ -13,6 +13,7 @@ const { reembolsar } = require('../services/flowService');
 const { datosReembolso } = require('../services/reembolsosService');
 const { evaluarCancelacion, AVISO_ACEPTAR_REEMBOLSO } = require('../utils/cancelacion');
 const { solicitudesVetadas, tecnicosQueCancelaron } = require('../utils/vetos');
+const { tecnicosOcupados } = require('../utils/ocupado');
 
 
 
@@ -124,8 +125,11 @@ exports.disponibles = async (req, res, next) => {
     const { lat, lng, radio = 15 } = req.query; // radio en km
 
     const vetadas = await solicitudesVetadas(req.user.id);
+    // Con un trabajo inmediato asignado solo se le ofrecen agendados
+    const ocupado = (await tecnicosOcupados([req.user.id])).has(req.user.id);
     const solicitudes = await prisma.solicitud.findMany({
       where: {
+        ...(ocupado && { agendado: true }),
         // Quien canceló un trabajo no vuelve a ver la copia que se publicó de nuevo
         id: { notIn: vetadas },
         estado: { in: ['PENDIENTE', 'CON_POSTULANTES'] },
@@ -346,6 +350,11 @@ exports.elegirTecnico = async (req, res, next) => {
       where: { solicitudId_tecnicoId: { solicitudId: solicitud.id, tecnicoId } },
     });
     if (!postulacion) throw new AppError('Este técnico no se postuló', 400);
+
+    // Pudo tomar otro trabajo inmediato después de postular a este
+    if (!solicitud.agendado && (await tecnicosOcupados([tecnicoId])).has(tecnicoId)) {
+      throw new AppError('Ese técnico acaba de tomar otro trabajo. Elige a otro.', 409);
+    }
 
     // Actualizar solicitud
     const actualizada = await prisma.solicitud.update({
@@ -1371,9 +1380,9 @@ exports.cancelar = async (req, res, next) => {
       throw e;
     }
 
-    // El cargo de visita sale de lo que pagó el cliente y es íntegro para el técnico.
-    // Si es para FixYa (ver cargoParaTecnico) no se le genera pago al técnico: la
-    // plata ya quedó retenida al devolver menos.
+    // El cargo de visita sale de lo que pagó el cliente. Cuando cancela el cliente es
+    // íntegro para el técnico. Si es para FixYa (retiro por ajuste de tarifa) no se
+    // genera pago al técnico: la plata ya quedó retenida al devolver menos.
     if (r.cargoVisita > 0 && r.cargoParaTecnico && solicitud.tecnicoId) {
       await prisma.pago.create({
         data: {

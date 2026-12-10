@@ -9,6 +9,7 @@ const {
 } = require('./socketService');
 const { direccionAproximada, coordAproximada } = require('../utils/direccion');
 const { desglosarPagoCliente } = require('../utils/helpers');
+const { tecnicosOcupados } = require('../utils/ocupado');
 
 
 
@@ -18,7 +19,7 @@ const { desglosarPagoCliente } = require('../utils/helpers');
 // ─────────────────────────────────────────────
 async function notificarTecnicos(io, solicitud, { excluirIds = [] } = {}) {
   // Buscar técnicos disponibles con el rubro correspondiente
-  const tecnicos = await prisma.tecnico.findMany({
+  let tecnicos = await prisma.tecnico.findMany({
     where: {
       // excluirIds: quienes cancelaron no reciben de vuelta el mismo trabajo
       id: { notIn: excluirIds },
@@ -28,6 +29,12 @@ async function notificarTecnicos(io, solicitud, { excluirIds = [] } = {}) {
     },
     select: { id: true, fcmToken: true, latitud: true, longitud: true, comisionPct: true },
   });
+
+  // Un pedido inmediato no se le avisa a quien ya tiene otro inmediato
+  if (!solicitud.agendado) {
+    const ocupados = await tecnicosOcupados(tecnicos.map(t => t.id));
+    tecnicos = tecnicos.filter(t => !ocupados.has(t.id));
+  }
 
   if (tecnicos.length === 0) return;
 
