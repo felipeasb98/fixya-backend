@@ -13,6 +13,10 @@ const ESTADOS_CANCELABLES = ['PENDIENTE', 'CON_POSTULANTES', 'CONFIRMADO', 'EN_C
 
 // Flow no devuelve la plata sola: quien la recibe tiene que aceptarla
 const AVISO_ACEPTAR_REEMBOLSO = 'Para recibir la devolución debes aceptarla en el correo que te enviará Flow.';
+// Lo cobrado con la tarjeta guardada y anulado a tiempo no pide nada al cliente
+const AVISO_DEVUELTO_TARJETA = 'Vuelve a tu tarjeta, sin que tengas que hacer nada.';
+// Antes de cancelar no se sabe si Flow aceptará anular el cargo
+const AVISO_A_LA_TARJETA = 'La devolución va a tu tarjeta; si Flow te envía un correo, acéptala ahí.';
 
 const pesos = (n) => '$' + Math.round(n).toLocaleString('es-CL');
 
@@ -81,7 +85,8 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
     if (total === 0) mensaje = 'No se te cobra nada.';
     else if (cargo === 0) mensaje = `Se te devuelven los ${pesos(reembolso)} completos.`;
     else mensaje = `Se cobra un cargo de visita de ${pesos(cargo)} y se te devuelven ${pesos(reembolso)}.`;
-    if (reembolso > 0) mensaje += ` ${AVISO_ACEPTAR_REEMBOLSO}`;
+    const conTarjeta = retenidos.every(p => p.proveedorData?.conTarjeta);
+    if (reembolso > 0) mensaje += ` ${conTarjeta ? AVISO_A_LA_TARJETA : AVISO_ACEPTAR_REEMBOLSO}`;
   } else {
     mensaje = (total > 0
       ? 'El cliente recibe la devolución completa y su solicitud vuelve a buscar técnico.'
@@ -94,5 +99,5 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
 
 module.exports = {
   evaluarCancelacion, CARGO_VISITA, GRACIA_CLIENTE_MS, GRACIA_TECNICO_MS,
-  ANTICIPO_AGENDADO_MS, PLAZO_TARIFA_MS, AVISO_ACEPTAR_REEMBOLSO,
+  ANTICIPO_AGENDADO_MS, PLAZO_TARIFA_MS, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA,
 };

@@ -7,13 +7,12 @@ const { authenticate } = require('../middlewares/authenticate');
 const { soloRol } = require('../middlewares/soloRol');
 const { AppError } = require('../utils/AppError');
 const { desglosarPagoCliente } = require('../utils/helpers');
-const { notificarTecnico, notificarUsuario } = require('../services/notificacionService');
 const {
   crearPago, confirmarPago, reembolsar,
   crearClienteFlow, registrarTarjeta, estadoRegistroTarjeta, eliminarTarjeta,
 } = require('../services/flowService');
-const { datosReembolso, revisarReembolso } = require('../services/reembolsosService');
-const { AVISO_ACEPTAR_REEMBOLSO } = require('../utils/cancelacion');
+const { revisarReembolso } = require('../services/reembolsosService');
+const { tarjetaDe, registrarPagoConfirmado, prepararPagoAdicional, cobrarConTarjeta } = require('../services/cobrosService');
 
 // ─────────────────────────────────────────────────────────────
 // POST /api/pagos/iniciar
@@ -102,6 +101,7 @@ router.post('/iniciar', authenticate, soloRol('usuario'), [
       pagoId: pago.id,
       urlPago,
       monto,
+      tarjeta: tarjetaDe(solicitud.usuario),
       desglose: {
         manoDeObra:  solicitud.moBase,
         materiales:  solicitud.matEstimado || 0,
@@ -132,45 +132,9 @@ router.post('/adicional/iniciar', authenticate, soloRol('usuario'), [
     });
     if (!solicitud) throw new AppError('Solicitud no encontrada', 404);
     if (solicitud.usuarioId !== req.user.id) throw new AppError('Sin acceso', 403);
-    if (solicitud.modTarifaEstado !== 'aceptada') {
-      throw new AppError('No hay un adicional aceptado pendiente de pago', 409);
-    }
 
-    const pagoInicial = await prisma.pago.findFirst({ where: { solicitudId, tipo: 'inicial' } });
-    if (!pagoInicial) throw new AppError('No existe el pago inicial de esta solicitud', 409);
-
-    const pagoAdicionalExistente = await prisma.pago.findFirst({ where: { solicitudId, tipo: 'adicional' } });
-    // Tampoco si ya se liberó o devolvió: reabrirlo borraría ese registro
-    if (pagoAdicionalExistente && pagoAdicionalExistente.estado !== 'PENDIENTE') {
-      throw new AppError('El adicional ya fue pagado', 409);
-    }
-
-    const montoAdicional = Math.round((solicitud.totalFinal || 0) - pagoInicial.monto);
-    if (montoAdicional <= 0) {
-      throw new AppError('No hay monto adicional pendiente de cobrar', 409);
-    }
-
-    const comisionPct   = solicitud.tecnico?.comisionPct || 10;
-    const { alTecnico: montoTecnico, comision: comisionMonto } = desglosarPagoCliente(montoAdicional, comisionPct);
-
-    const pago = pagoAdicionalExistente
-      ? await prisma.pago.update({
-          where: { id: pagoAdicionalExistente.id },
-          data: { monto: montoAdicional, comisionPct, comisionMonto, montoTecnico, metodo: 'flow', estado: 'PENDIENTE' },
-        })
-      : await prisma.pago.create({
-          data: {
-            solicitudId,
-            tecnicoId:    solicitud.tecnicoId,
-            monto:        montoAdicional,
-            comisionPct,
-            comisionMonto,
-            montoTecnico,
-            metodo: 'flow',
-            tipo: 'adicional',
-            estado: 'PENDIENTE',
-          },
-        });
+    const pago = await prepararPagoAdicional(solicitud);
+    const { monto: montoAdicional, montoTecnico, comisionMonto } = pago;
 
     const baseUrl = process.env.BACKEND_URL || 'https://fixya-backend-production.up.railway.app';
     const { token, urlPago } = await crearPago({
@@ -192,6 +156,7 @@ router.post('/adicional/iniciar', authenticate, soloRol('usuario'), [
       pagoId: pago.id,
       urlPago,
       monto: montoAdicional,
+      tarjeta: tarjetaDe(solicitud.usuario),
       desglose: {
         // M.O. = lo que recibe el técnico; la diferencia hasta el total es la
         // comisión (la app la muestra como "Gastos operativos"). Antes se
@@ -240,60 +205,36 @@ router.post('/webhook/flow', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// Deja retenido un pago que Flow da por aprobado
-async function registrarPagoConfirmado(io, pago, resultado, token) {
-  // Flow puede repetir el aviso: un pago ya retenido, liberado o devuelto no
-  // retrocede. El "where" por estado impide registrarlo dos veces a la vez.
-  const tomado = await prisma.pago.updateMany({
-    where: { id: pago.id, estado: 'PENDIENTE' },
-    data: { estado: 'EN_ESCROW', escrowAt: new Date(), proveedorData: resultado, proveedorId: token },
-  });
-  if (tomado.count === 0) {
-    // Otra orden del mismo pago también se aprobó: el cliente pagó dos veces
-    const actual = await prisma.pago.findUnique({ where: { id: pago.id }, select: { proveedorId: true } });
-    if (actual?.proveedorId && actual.proveedorId !== token) {
-      console.error(`[PAGO DUPLICADO] pago ${pago.id} · $${pago.monto} · segunda orden aprobada: devolver`);
-    }
-    return;
-  }
+// Cobra a la tarjeta guardada lo que quedó pendiente (el registro lo crea
+// /iniciar o /adicional/iniciar, que muestran el resumen antes de pagar)
+router.post('/cobrar-tarjeta', authenticate, soloRol('usuario'), [
+  body('solicitudId').notEmpty(),
+  body('tipo').isIn(['inicial', 'adicional']),
+], async (req, res, next) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return res.status(422).json({ errors: errors.array() });
 
-  // Terminó de pagar una solicitud que ya se había cancelado: se devuelve completo
-  if (pago.solicitud.estado === 'CANCELADO') {
-    const usuario = await prisma.usuario.findUnique({ where: { id: pago.solicitud.usuarioId }, select: { email: true } });
-    const baseUrl = process.env.BACKEND_URL || 'https://fixya-backend-production.up.railway.app';
-    const devuelto = await reembolsar({
-      commerceTrxId: pago.id,
-      tokenPago:     token,
-      amount:        pago.monto,
-      receiverEmail: usuario.email,
-      urlCallBack:   `${baseUrl}/api/pagos/webhook/flow-refund`,
-    }).catch(() => ({ ok: false }));
-    if (devuelto.ok) {
-      await prisma.pago.update({ where: { id: pago.id }, data: { estado: 'REEMBOLSADO', ...datosReembolso(devuelto.data, pago.monto) } });
-      await notificarUsuario(io, pago.solicitud.usuarioId, {
-        tipo:        'pago_devuelto',
-        titulo:      'Devolución en proceso',
-        cuerpo:      `La solicitud estaba cancelada: te devolvemos $${Math.round(pago.monto).toLocaleString('es-CL')}. ${AVISO_ACEPTAR_REEMBOLSO}`,
-        solicitudId: pago.solicitudId,
-      });
-    } else {
-      console.error(`[REEMBOLSO PENDIENTE] pago ${pago.id} · $${pago.monto} · pagado tras cancelar`);
+    const { solicitudId, tipo } = req.body;
+    const solicitud = await prisma.solicitud.findUnique({ where: { id: solicitudId } });
+    if (!solicitud) throw new AppError('Solicitud no encontrada', 404);
+    if (solicitud.usuarioId !== req.user.id) throw new AppError('Sin acceso', 403);
+    if (tipo === 'inicial' && !['ACEPTADA', 'CONFIRMADO', 'EN_CAMINO', 'EN_TRABAJO'].includes(solicitud.estado)) {
+      throw new AppError('La solicitud no está lista para pagar', 409);
     }
-    return;
-  }
+    if (tipo === 'adicional' && solicitud.modTarifaEstado !== 'aceptada') {
+      throw new AppError('No hay un adicional aceptado pendiente de pago', 409);
+    }
 
-  // Notificar al técnico que el pago fue recibido (con lo que él recibe, nunca
-  // lo que pagó el cliente)
-  if (pago.solicitud.tecnicoId) {
-    const esAdicional = pago.tipo === 'adicional';
-    await notificarTecnico(io, pago.solicitud.tecnicoId, {
-      tipo:        esAdicional ? 'pago_adicional_recibido' : 'pago_recibido',
-      titulo:      esAdicional ? '💰 Pago del adicional recibido' : '💰 Pago recibido',
-      cuerpo:      `El cliente pagó${esAdicional ? ' el adicional' : ''}. Tú recibes $${Math.round(pago.montoTecnico).toLocaleString('es-CL')}, que se liberarán 48 horas después de que termines el trabajo.`,
-      solicitudId: pago.solicitudId,
-    });
-  }
-}
+    const pago = await prisma.pago.findFirst({ where: { solicitudId, tipo } });
+    if (!pago) throw new AppError('Primero revisa el resumen del pago', 409);
+    if (pago.estado !== 'PENDIENTE') throw new AppError('Este pago ya está hecho', 409);
+
+    const cobro = await cobrarConTarjeta(req.io, pago.id);
+    if (!cobro.ok) throw new AppError(cobro.mensaje, 502);
+    res.json({ pagado: true, monto: cobro.monto });
+  } catch (err) { next(err); }
+});
 
 // ─────────────────────────────────────────────────────────────
 // POST /api/pagos/webhook/flow-refund
@@ -424,8 +365,6 @@ router.get('/historial', authenticate, async (req, res, next) => {
 // Tarjeta guardada del cliente (Cargo Automático de Flow). La tarjeta se
 // escribe en la página de Flow; aquí solo quedan marca y últimos 4 dígitos.
 // ─────────────────────────────────────────────────────────────
-const tarjetaDe = (u) => (u?.tarjetaUltimos4 ? { marca: u.tarjetaMarca, ultimos4: u.tarjetaUltimos4 } : null);
-
 // En pruebas se muestra lo que respondió Flow, para saber qué falta activar
 function errorFlow(mensaje, data) {
   console.error('[tarjeta]', mensaje, JSON.stringify(data));

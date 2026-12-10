@@ -9,9 +9,8 @@ const { ocultarDatosCliente } = require('../utils/direccion');
 const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
 const { crearTicketAjusteTarifa } = require('../services/ticketingProvider');
 const { avisarSoporteAjuste } = require('../services/ajustesService');
-const { reembolsar } = require('../services/flowService');
-const { datosReembolso } = require('../services/reembolsosService');
-const { evaluarCancelacion, AVISO_ACEPTAR_REEMBOLSO } = require('../utils/cancelacion');
+const { devolver, prepararPagoAdicional, cobrarConTarjeta } = require('../services/cobrosService');
+const { evaluarCancelacion, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA } = require('../utils/cancelacion');
 const { solicitudesVetadas, tecnicosQueCancelaron } = require('../utils/vetos');
 const { tecnicosOcupados } = require('../utils/ocupado');
 
@@ -684,17 +683,10 @@ async function aplicarResolucionDisputa(io, solicitudId, resolucion, montoReembo
     throw new AppError('Monto de reembolso inválido', 422);
   }
 
-  const baseUrl = process.env.BACKEND_URL || 'https://fixya-backend-production.up.railway.app';
-  const resultado = await reembolsar({
-    commerceTrxId: pago.id,
-    tokenPago: pago.proveedorId,
-    amount: monto,
-    receiverEmail: solicitud.usuario.email,
-    urlCallBack: `${baseUrl}/api/pagos/webhook/flow-refund`,
-  });
+  const resultado = await devolver(pago, { amount: monto, receiverEmail: solicitud.usuario.email });
   if (!resultado.ok) throw new AppError('Error al procesar el reembolso con Flow', 502);
 
-  await prisma.pago.update({ where: { id: pago.id }, data: { estado: 'REEMBOLSADO', ...datosReembolso(resultado.data, monto) } });
+  await prisma.pago.update({ where: { id: pago.id }, data: { estado: 'REEMBOLSADO', ...resultado.campos } });
 
   const actualizada = await prisma.solicitud.update({
     where: { id: solicitud.id },
@@ -704,7 +696,7 @@ async function aplicarResolucionDisputa(io, solicitudId, resolucion, montoReembo
   await notificarUsuario(io, solicitud.usuarioId, {
     tipo: 'disputa_resuelta',
     titulo: 'Disputa resuelta — devolución en proceso 💰',
-    cuerpo: `Devolución de $${Math.round(monto).toLocaleString('es-CL')} en proceso. ${AVISO_ACEPTAR_REEMBOLSO}`,
+    cuerpo: `Devolución de $${Math.round(monto).toLocaleString('es-CL')} en proceso. ${resultado.automatico ? AVISO_DEVUELTO_TARJETA : AVISO_ACEPTAR_REEMBOLSO}`,
     solicitudId: solicitud.id,
   });
   await notificarTecnico(io, solicitud.tecnicoId, {
@@ -1155,7 +1147,24 @@ exports.responderModTarifa = async (req, res, next) => {
       solicitudId: solicitud.id,
     });
 
-    res.json({ message: msg, solicitud: actualizada });
+    // Con tarjeta guardada, el adicional se cobra en el acto. Si no se puede, la
+    // aceptación vale igual y la app ofrece pagarlo.
+    let cobro = null;
+    if (decision === 'aceptar') {
+      try {
+        const completa = await prisma.solicitud.findUnique({
+          where: { id: solicitud.id },
+          include: { tecnico: true },
+        });
+        const pago = await prepararPagoAdicional(completa);
+        cobro = await cobrarConTarjeta(req.io, pago.id);
+      } catch (e) {
+        console.error('[adicional] no se pudo cobrar al aceptar', solicitud.id, e.message);
+        cobro = { ok: false, mensaje: 'No se pudo cobrar el adicional.' };
+      }
+    }
+
+    res.json({ message: msg, solicitud: actualizada, cobro });
   } catch (err) {
     next(err);
   }
@@ -1256,7 +1265,6 @@ exports.vistaCancelacion = async (req, res, next) => {
 // devolución no se ha movido nada y se aborta; si falla una posterior se sigue y
 // queda anotada como pendiente para soporte.
 async function devolverPagos(solicitud, cargoVisita) {
-  const baseUrl = process.env.BACKEND_URL || 'https://fixya-backend-production.up.railway.app';
   const retenidos = solicitud.pagos
     .filter(p => p.estado === 'EN_ESCROW')
     .sort((a, b) => (a.tipo === 'inicial' ? -1 : b.tipo === 'inicial' ? 1 : 0));
@@ -1265,6 +1273,7 @@ async function devolverPagos(solicitud, cargoVisita) {
   let reembolsado = 0;
   let pendiente = 0;
   let procesados = 0;
+  let porAceptar = false; // alguna devolución necesita que el cliente la acepte
   for (const pago of retenidos) {
     const descuento = Math.min(porDescontar, pago.monto);
     porDescontar -= descuento;
@@ -1274,15 +1283,10 @@ async function devolverPagos(solicitud, cargoVisita) {
       let ok = false;
       let motivoFlow = '';
       try {
-        const r = await reembolsar({
-          commerceTrxId: pago.id,
-          tokenPago: pago.proveedorId,
-          amount: monto,
-          receiverEmail: solicitud.usuario.email,
-          urlCallBack: `${baseUrl}/api/pagos/webhook/flow-refund`,
-        });
+        const r = await devolver(pago, { amount: monto, receiverEmail: solicitud.usuario.email });
         ok = r.ok;
-        if (ok) devolucion = datosReembolso(r.data, monto);
+        if (ok) devolucion = r.campos;
+        if (ok && !r.automatico) porAceptar = true;
         if (!ok) {
           motivoFlow = `${r.data?.code ?? ''} ${r.data?.message ?? ''}`.trim();
           console.error('[cancelar] Flow rechazó el reembolso', pago.id, r.data);
@@ -1306,7 +1310,7 @@ async function devolverPagos(solicitud, cargoVisita) {
     procesados++;
     await prisma.pago.update({ where: { id: pago.id }, data: { estado: 'REEMBOLSADO', ...devolucion } });
   }
-  return { reembolsado, pendiente };
+  return { reembolsado, pendiente, porAceptar };
 }
 
 // El técnico se bajó: la solicitud vuelve a buscar técnico como una copia nueva,
@@ -1370,8 +1374,9 @@ exports.cancelar = async (req, res, next) => {
 
     let reembolsado = 0;
     let pendiente = 0;
+    let porAceptar = false;
     try {
-      ({ reembolsado, pendiente } = await devolverPagos(solicitud, r.cargoVisita));
+      ({ reembolsado, pendiente, porAceptar } = await devolverPagos(solicitud, r.cargoVisita));
     } catch (e) {
       await prisma.solicitud.update({
         where: { id: solicitud.id },
@@ -1416,7 +1421,7 @@ exports.cancelar = async (req, res, next) => {
 
     const pesos = (n) => '$' + Math.round(n).toLocaleString('es-CL');
     const avisoPendiente = pendiente ? ' Parte de la devolución quedó pendiente: soporte la revisará.' : '';
-    const avisoAceptar = reembolsado ? ` ${AVISO_ACEPTAR_REEMBOLSO}` : '';
+    const avisoAceptar = reembolsado ? ` ${porAceptar ? AVISO_ACEPTAR_REEMBOLSO : AVISO_DEVUELTO_TARJETA}` : '';
     // Notificar a la otra parte
     if (esCliente && solicitud.tecnicoId) {
       await notificarTecnico(req.io, solicitud.tecnicoId, {
@@ -1439,7 +1444,7 @@ exports.cancelar = async (req, res, next) => {
       await notificarUsuario(req.io, solicitud.usuarioId, {
         tipo: 'trabajo_cancelado',
         titulo: 'Técnico canceló el trabajo',
-        cuerpo: `${reembolsado ? `Te devolvemos ${pesos(reembolsado)}. ${AVISO_ACEPTAR_REEMBOLSO} ` : ''}Tu solicitud volvió a buscar técnico.${avisoPendiente}`,
+        cuerpo: `${reembolsado ? `Te devolvemos ${pesos(reembolsado)}.${avisoAceptar} ` : ''}Tu solicitud volvió a buscar técnico.${avisoPendiente}`,
         solicitudId: solicitud.id,
         nuevaSolicitudId: nueva.id,
         nuevoCodigo: nueva.codigo,

@@ -88,10 +88,12 @@ async function confirmarPago(token) {
 // La transacción original se identifica con el número de orden de Flow (el de
 // la orden pagada, tokenPago = pago.proveedorId): cada reintento de pago crea
 // otra orden con el mismo commerceOrder y Flow rechaza reembolsar por él.
-async function reembolsar({ commerceTrxId, tokenPago, amount, receiverEmail, urlCallBack }) {
+async function reembolsar({ commerceTrxId, tokenPago, flowOrder, amount, receiverEmail, urlCallBack }) {
   const { apiKey, secretKey } = getKeys();
 
-  const orden = tokenPago ? await confirmarPago(tokenPago) : null;
+  // Un cargo a tarjeta guardada no tiene token: llega con su número de orden
+  const orden = flowOrder ? { ok: true, flowOrder }
+    : tokenPago ? await confirmarPago(tokenPago) : null;
 
   const params = {
     apiKey,
@@ -160,7 +162,21 @@ const estadoRegistroTarjeta = (token) =>
 const eliminarTarjeta = (customerId) =>
   llamarFlow('POST', '/customer/unRegister', { customerId });
 
+// status 2 = pagado, igual que en payment/getStatus
+const cobrarTarjeta = ({ customerId, amount, subject, commerceOrder }) =>
+  llamarFlow('POST', '/customer/charge', {
+    customerId, amount: Math.round(amount), subject: subject.substring(0, 255), commerceOrder,
+  });
+
+const consultarPorOrden = (commerceOrder) =>
+  llamarFlow('GET', '/payment/getStatusByCommerceId', { commerceId: commerceOrder });
+
+// Anula completo un cargo a tarjeta; Flow solo lo permite el primer día
+const anularCargo = (flowOrder) =>
+  llamarFlow('POST', '/customer/reverseCharge', { flowOrder });
+
 module.exports = {
   crearPago, confirmarPago, reembolsar, consultarReembolso,
   crearClienteFlow, registrarTarjeta, estadoRegistroTarjeta, eliminarTarjeta,
+  cobrarTarjeta, consultarPorOrden, anularCargo,
 };
