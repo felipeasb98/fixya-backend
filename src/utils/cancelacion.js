@@ -1,7 +1,11 @@
 // Política de cancelación (aprobada por el usuario el 2026-12-07).
 // Función pura: dice qué pasa si "rol" cancela ahora, sin tocar la base.
 
-const CARGO_VISITA = 5000;                         // íntegro para el técnico
+const CARGO_VISITA = 5000;                         // para el técnico, salvo lo indicado abajo
+// Ajuste que pasó al cliente sin que soporte lo revisara (queda en
+// tarifaDecididoPorNombre; la app y el panel lo reconocen por este texto).
+// Si el técnico se retira ahí, el cargo de visita es para FixYa, no para él.
+const SIN_REVISION = 'Sin respuesta de soporte';
 const GRACIA_CLIENTE_MS = 5 * 60 * 1000;           // desde que el técnico sale
 const GRACIA_TECNICO_MS = 10 * 60 * 1000;          // desde que entra el pago
 const ANTICIPO_AGENDADO_MS = 12 * 60 * 60 * 1000;  // agendados: libre hasta 12 h antes
@@ -68,12 +72,15 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
   }
   cargo = Math.min(cargo, total);
   const reembolso = total - cargo;
+  const cargoParaTecnico = !(porTarifa && solicitud.tarifaDecididoPorNombre === SIN_REVISION);
 
   // El mensaje del técnico nunca incluye lo que pagó el cliente
   let mensaje;
   if (porTarifa) {
     mensaje = 'Te retiras porque no se acordó la nueva tarifa. No tiene penalización'
-      + (cargo ? ` y se te reconoce el cargo de visita de ${pesos(cargo)}.` : '.');
+      + (!cargo ? '.'
+        : cargoParaTecnico ? ` y se te reconoce el cargo de visita de ${pesos(cargo)}.`
+        : `. El cargo de visita de ${pesos(cargo)} que paga el cliente es para FixYa.`);
   } else if (rol === 'usuario') {
     if (total === 0) mensaje = 'No se te cobra nada.';
     else if (cargo === 0) mensaje = `Se te devuelven los ${pesos(reembolso)} completos.`;
@@ -86,10 +93,10 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
       + (tardia ? ' Quedará registrada como cancelación tardía.' : ' No tiene penalización.');
   }
 
-  return { permitido: true, porTarifa, total, cargoVisita: cargo, reembolso, tardia, mensaje };
+  return { permitido: true, porTarifa, total, cargoVisita: cargo, cargoParaTecnico, reembolso, tardia, mensaje };
 }
 
 module.exports = {
   evaluarCancelacion, CARGO_VISITA, GRACIA_CLIENTE_MS, GRACIA_TECNICO_MS,
-  ANTICIPO_AGENDADO_MS, PLAZO_TARIFA_MS, AVISO_ACEPTAR_REEMBOLSO,
+  ANTICIPO_AGENDADO_MS, PLAZO_TARIFA_MS, AVISO_ACEPTAR_REEMBOLSO, SIN_REVISION,
 };

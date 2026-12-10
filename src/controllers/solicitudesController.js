@@ -95,7 +95,8 @@ exports.misSolicitudes = async (req, res, next) => {
         include: {
           rubro: true,
           tecnico: { select: { nombre: true, avatarUrl: true, ratingPromedio: true } },
-          pagos: { select: { estado: true, monto: true, tipo: true, reembolsoEstado: true, reembolsoMonto: true } },
+          // escrowAt: la app ofrece pagar el adicional aceptado que quedó sin pagar
+          pagos: { select: { estado: true, monto: true, tipo: true, escrowAt: true, reembolsoEstado: true, reembolsoMonto: true } },
         },
       }),
       prisma.solicitud.count({ where }),
@@ -1370,8 +1371,10 @@ exports.cancelar = async (req, res, next) => {
       throw e;
     }
 
-    // El cargo de visita sale de lo que pagó el cliente y es íntegro para el técnico
-    if (r.cargoVisita > 0 && solicitud.tecnicoId) {
+    // El cargo de visita sale de lo que pagó el cliente y es íntegro para el técnico.
+    // Si es para FixYa (ver cargoParaTecnico) no se le genera pago al técnico: la
+    // plata ya quedó retenida al devolver menos.
+    if (r.cargoVisita > 0 && r.cargoParaTecnico && solicitud.tecnicoId) {
       await prisma.pago.create({
         data: {
           solicitudId: solicitud.id,
