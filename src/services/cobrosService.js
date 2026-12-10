@@ -5,7 +5,7 @@ const { datosReembolso } = require('./reembolsosService');
 const { notificarTecnico, notificarUsuario } = require('./notificacionService');
 const { desglosarPagoCliente } = require('../utils/helpers');
 const { AppError } = require('../utils/AppError');
-const { AVISO_ACEPTAR_REEMBOLSO } = require('../utils/cancelacion');
+const { AVISO_ACEPTAR_REEMBOLSO, anulable } = require('../utils/cancelacion');
 
 const pesos = (n) => '$' + Math.round(n).toLocaleString('es-CL');
 const urlAvisoReembolso = () =>
@@ -13,27 +13,70 @@ const urlAvisoReembolso = () =>
 
 const tarjetaDe = (u) => (u?.flowCustomerId && u.tarjetaUltimos4 ? { marca: u.tarjetaMarca, ultimos4: u.tarjetaUltimos4 } : null);
 
-// Devuelve plata de un pago. Lo cobrado con la tarjeta guardada, si se devuelve
-// completo y a tiempo, se anula solo ("automatico"); si no, es un reembolso de
-// Flow que el cliente debe aceptar por correo.
-async function devolver(pago, { amount, receiverEmail }) {
+// Anula completo un cargo a tarjeta. false si Flow no lo hizo
+async function anular(flowOrder) {
+  const r = await anularCargo(flowOrder).catch(e => ({ ok: false, data: { message: e.message } }));
+  const hecho = r.ok && String(r.data.status) === '1';
+  if (!hecho) console.error('[anular] Flow no anuló el cargo', flowOrder, r.data);
+  return hecho;
+}
+
+// Cobra a la tarjeta guardada lo que se retiene (cargo de visita). Devuelve lo que
+// se guarda del cargo, o null si no se cobró.
+async function cobrarAparte(pago, monto, { customerId, subject }) {
+  const commerceOrder = `cv${pago.id.replace(/-/g, '')}${Date.now().toString(36).slice(-4)}`;
+  const pagado = (r) => r.ok && Number(r.data.status) === 2;
+  try {
+    const cargo = await cobrarTarjeta({ customerId, amount: monto, subject, commerceOrder });
+    if (pagado(cargo)) return resultadoCargo(commerceOrder, cargo.data);
+    console.error('[cargo de visita] Flow no cobró', pago.id, cargo.data);
+  } catch (e) {
+    // Sin respuesta: puede haberse cobrado igual
+    const estado = await consultarPorOrden(commerceOrder).catch(() => null);
+    if (estado && pagado(estado)) return resultadoCargo(commerceOrder, estado.data);
+    console.error(`[CARGO SIN CONFIRMAR] pago ${pago.id} · $${monto} · orden ${commerceOrder}: revisar en Flow`, e.message);
+  }
+  return null;
+}
+
+// Devuelve plata de un pago. Lo cobrado con la tarjeta guardada se anula solo
+// ("automatico") si es a tiempo: completo, o completo cobrando aparte lo que se
+// retiene ("aparte"). Si no, es un reembolso de Flow que el cliente debe aceptar
+// por correo.
+async function devolver(pago, { amount, receiverEmail, aparte }) {
   const flowOrder = pago.proveedorData?.conTarjeta ? pago.proveedorData.flowOrder : null;
+  const anulado = (extra) => ({
+    ok: true, automatico: true,
+    campos: { reembolsoToken: null, reembolsoEstado: 'refunded', reembolsoMonto: amount, ...extra },
+  });
+  let pedir = amount; // lo que se pide como reembolso si no se puede anular
+  let extra = {};
   if (flowOrder && Math.round(amount) >= Math.round(pago.monto)) {
-    const anulado = await anularCargo(flowOrder).catch(e => ({ ok: false, data: { message: e.message } }));
-    if (anulado.ok && String(anulado.data.status) === '1') {
-      return { ok: true, automatico: true, campos: { reembolsoToken: null, reembolsoEstado: 'refunded', reembolsoMonto: amount } };
+    if (await anular(flowOrder)) return anulado();
+  } else if (flowOrder && aparte && anulable(pago)) {
+    const cargo = await cobrarAparte(pago, pago.monto - amount, aparte);
+    if (cargo) {
+      const proveedorData = { ...pago.proveedorData, cargoVisita: cargo };
+      if (await anular(flowOrder)) return anulado({ proveedorData });
+      if (!await anular(cargo.flowOrder)) {
+        // Lo retenido ya quedó cobrado aparte: se devuelve el original completo
+        pedir = pago.monto;
+        extra = { proveedorData };
+      }
     }
-    console.error('[devolver] Flow no anuló el cargo, se pide reembolso', pago.id, anulado.data);
   }
   const r = await reembolsar({
     commerceTrxId: pago.id,
     tokenPago:     flowOrder ? null : pago.proveedorId,
     flowOrder,
-    amount,
+    amount:        pedir,
     receiverEmail,
     urlCallBack:   urlAvisoReembolso(),
   });
-  return { ok: r.ok, automatico: false, data: r.data, campos: r.ok ? datosReembolso(r.data, amount) : {} };
+  if (!r.ok && extra.proveedorData) {
+    console.error(`[REEMBOLSO PENDIENTE] pago ${pago.id} · $${pedir} · el cargo de visita ya se cobró aparte`);
+  }
+  return { ok: r.ok, automatico: false, data: r.data, campos: r.ok ? { ...datosReembolso(r.data, pedir), ...extra } : {} };
 }
 
 // Deja retenido un pago que Flow da por aprobado. Devuelve false si ya estaba

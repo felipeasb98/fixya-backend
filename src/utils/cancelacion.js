@@ -9,6 +9,11 @@ const GRACIA_TECNICO_MS = 10 * 60 * 1000;          // desde que entra el pago
 const ANTICIPO_AGENDADO_MS = 12 * 60 * 60 * 1000;  // agendados: libre hasta 12 h antes
 const PLAZO_TARIFA_MS = 10 * 60 * 1000;            // respuesta del cliente al ajuste
 
+// Un cargo a la tarjeta guardada solo se puede anular completo y el primer día
+const PLAZO_ANULAR_MS = 24 * 60 * 60 * 1000;
+const anulable = (pago, ahora = new Date()) =>
+  !!pago.proveedorData?.conTarjeta && !!pago.escrowAt && ahora - new Date(pago.escrowAt) < PLAZO_ANULAR_MS;
+
 const ESTADOS_CANCELABLES = ['PENDIENTE', 'CON_POSTULANTES', 'CONFIRMADO', 'EN_CAMINO'];
 
 // Flow no devuelve la plata sola: quien la recibe tiene que aceptarla
@@ -86,7 +91,12 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
     else if (cargo === 0) mensaje = `Se te devuelven los ${pesos(reembolso)} completos.`;
     else mensaje = `Se cobra un cargo de visita de ${pesos(cargo)} y se te devuelven ${pesos(reembolso)}.`;
     const conTarjeta = retenidos.every(p => p.proveedorData?.conTarjeta);
-    if (reembolso > 0) mensaje += ` ${conTarjeta ? AVISO_A_LA_TARJETA : AVISO_ACEPTAR_REEMBOLSO}`;
+    // Con cargo de visita y a tiempo: se anula el cobro completo y el cargo va aparte
+    const aparte = cargo > 0 && !!solicitud.usuario?.tarjetaUltimos4 && retenidos.every(p => anulable(p, ahora));
+    const avisoTarjeta = aparte
+      ? `La devolución va a tu tarjeta: verás anulado el cobro de ${pesos(total)} y un cargo nuevo de ${pesos(cargo)}. Si Flow te envía un correo, acéptala ahí.`
+      : AVISO_A_LA_TARJETA;
+    if (reembolso > 0) mensaje += ` ${conTarjeta ? avisoTarjeta : AVISO_ACEPTAR_REEMBOLSO}`;
   } else {
     mensaje = (total > 0
       ? 'El cliente recibe la devolución completa y su solicitud vuelve a buscar técnico.'
@@ -98,6 +108,6 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
 }
 
 module.exports = {
-  evaluarCancelacion, CARGO_VISITA, GRACIA_CLIENTE_MS, GRACIA_TECNICO_MS,
+  evaluarCancelacion, anulable, CARGO_VISITA, GRACIA_CLIENTE_MS, GRACIA_TECNICO_MS,
   ANTICIPO_AGENDADO_MS, PLAZO_TARIFA_MS, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA,
 };

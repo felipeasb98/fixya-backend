@@ -9,7 +9,7 @@ const { ocultarDatosCliente } = require('../utils/direccion');
 const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
 const { crearTicketAjusteTarifa } = require('../services/ticketingProvider');
 const { avisarSoporteAjuste } = require('../services/ajustesService');
-const { devolver, prepararPagoAdicional, cobrarConTarjeta } = require('../services/cobrosService');
+const { tarjetaDe, devolver, prepararPagoAdicional, cobrarConTarjeta } = require('../services/cobrosService');
 const { evaluarCancelacion, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA } = require('../utils/cancelacion');
 const { solicitudesVetadas, tecnicosQueCancelaron } = require('../utils/vetos');
 const { tecnicosOcupados } = require('../utils/ocupado');
@@ -1239,7 +1239,10 @@ async function solicitudParaCancelar(req) {
   const { id, rol } = req.user;
   const solicitud = await prisma.solicitud.findUnique({
     where: { id: req.params.id },
-    include: { pagos: true, postulaciones: true, usuario: { select: { email: true } } },
+    include: {
+      pagos: true, postulaciones: true,
+      usuario: { select: { email: true, flowCustomerId: true, tarjetaUltimos4: true } },
+    },
   });
   if (!solicitud) throw new AppError('Solicitud no encontrada', 404);
   const esCliente = rol === 'usuario' && solicitud.usuarioId === id;
@@ -1283,7 +1286,11 @@ async function devolverPagos(solicitud, cargoVisita) {
       let ok = false;
       let motivoFlow = '';
       try {
-        const r = await devolver(pago, { amount: monto, receiverEmail: solicitud.usuario.email });
+        // Lo que se retiene (cargo de visita) se puede cobrar aparte a la tarjeta
+        const aparte = descuento > 0 && tarjetaDe(solicitud.usuario)
+          ? { customerId: solicitud.usuario.flowCustomerId, subject: `FixYa · Cargo de visita · ${solicitud.trabajo} · ${solicitud.codigo}` }
+          : null;
+        const r = await devolver(pago, { amount: monto, receiverEmail: solicitud.usuario.email, aparte });
         ok = r.ok;
         if (ok) devolucion = r.campos;
         if (ok && !r.automatico) porAceptar = true;
