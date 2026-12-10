@@ -10,7 +10,7 @@ const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
 const { crearTicketAjusteTarifa } = require('../services/ticketingProvider');
 const { avisarSoporteAjuste } = require('../services/ajustesService');
 const { tarjetaDe, devolver, prepararPagoAdicional, cobrarConTarjeta } = require('../services/cobrosService');
-const { evaluarCancelacion, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA } = require('../utils/cancelacion');
+const { evaluarCancelacion, noLlegoDesde, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA } = require('../utils/cancelacion');
 const { solicitudesVetadas, tecnicosQueCancelaron } = require('../utils/vetos');
 const { tecnicosOcupados } = require('../utils/ocupado');
 
@@ -298,6 +298,9 @@ exports.obtener = async (req, res, next) => {
     if (!esCliente && !esTecnico && !esPostulante) {
       throw new AppError('Sin acceso a esta solicitud', 403);
     }
+
+    // Desde cuándo el cliente puede cancelar sin costo porque el técnico no llegó
+    if (esCliente) solicitud.noLlegoDesde = noLlegoDesde(solicitud);
 
     // Simétrico: el cliente recibe el teléfono del técnico solo con el pago ya en escrow
     if (rol === 'usuario' && solicitud.tecnico && !solicitud.pagos.some(p => p.escrowAt)) {
@@ -641,8 +644,13 @@ async function aplicarResolucionDisputa(io, solicitudId, resolucion, montoReembo
   if (!solicitud) throw new AppError('Solicitud no encontrada', 404);
   if (solicitud.disputaEstado !== 'abierta') throw new AppError('No hay una disputa abierta', 409);
 
-  const pago = await prisma.pago.findFirst({ where: { solicitudId, tipo: 'inicial' } });
-  if (!pago || pago.estado !== 'EN_ESCROW') throw new AppError('El pago ya no está en escrow', 409);
+  // El reclamo es por el trabajo: se resuelven juntos el pago inicial y el
+  // adicional, los que sigan retenidos (el inicial primero)
+  const pagos = (await prisma.pago.findMany({
+    where: { solicitudId, tipo: { in: ['inicial', 'adicional'] }, estado: 'EN_ESCROW' },
+  })).sort((a, b) => (a.tipo === 'inicial' ? -1 : b.tipo === 'inicial' ? 1 : 0));
+  if (!pagos.length) throw new AppError('El pago ya no está en escrow', 409);
+  const retenido = pagos.reduce((suma, p) => suma + p.monto, 0);
 
   const auditoria = {
     disputaEstado: 'resuelta',
@@ -653,7 +661,9 @@ async function aplicarResolucionDisputa(io, solicitudId, resolucion, montoReembo
   };
 
   if (resolucion === 'liberar') {
-    await prisma.pago.update({ where: { id: pago.id }, data: { estado: 'LIBERADO', liberadoAt: new Date() } });
+    for (const pago of pagos) {
+      await prisma.pago.update({ where: { id: pago.id }, data: { estado: 'LIBERADO', liberadoAt: new Date() } });
+    }
     await prisma.tecnico.update({ where: { id: solicitud.tecnicoId }, data: { trabajosCompletados: { increment: 1 } } });
 
     const actualizada = await prisma.solicitud.update({
@@ -678,15 +688,34 @@ async function aplicarResolucionDisputa(io, solicitudId, resolucion, montoReembo
   }
 
   // reembolso_total | reembolso_parcial
-  const monto = resolucion === 'reembolso_total' ? pago.monto : montoReembolso;
-  if (!monto || monto <= 0 || monto > pago.monto) {
+  const monto = resolucion === 'reembolso_total' ? retenido : montoReembolso;
+  if (!monto || monto <= 0 || monto > retenido) {
     throw new AppError('Monto de reembolso inválido', 422);
   }
 
-  const resultado = await devolver(pago, { amount: monto, receiverEmail: solicitud.usuario.email });
-  if (!resultado.ok) throw new AppError('Error al procesar el reembolso con Flow', 502);
-
-  await prisma.pago.update({ where: { id: pago.id }, data: { estado: 'REEMBOLSADO', ...resultado.campos } });
+  // Si falla una devolución posterior, el reclamo sigue abierto: así lo que
+  // queda retenido no se libera solo y soporte puede volver a resolverlo
+  let falta = monto;
+  let porAceptar = false;
+  for (const pago of pagos) {
+    const parte = Math.min(falta, pago.monto);
+    let campos = {};
+    if (parte > 0) {
+      const r = await devolver(pago, { amount: parte, receiverEmail: solicitud.usuario.email })
+        .catch(e => ({ ok: false, data: { message: e.message } }));
+      if (!r.ok) {
+        console.error('[disputa] Flow rechazó el reembolso', pago.id, r.data);
+        throw new AppError(falta === monto
+          ? 'Error al procesar el reembolso con Flow'
+          : `Se devolvieron $${Math.round(monto - falta).toLocaleString('es-CL')}, pero falló el resto. El reclamo sigue abierto: vuelve a resolverlo.`, 502);
+      }
+      campos = r.campos;
+      if (!r.automatico) porAceptar = true;
+      falta -= parte;
+    }
+    // En un reembolso (total o parcial) el técnico no recibe ninguno de los pagos
+    await prisma.pago.update({ where: { id: pago.id }, data: { estado: 'REEMBOLSADO', ...campos } });
+  }
 
   const actualizada = await prisma.solicitud.update({
     where: { id: solicitud.id },
@@ -696,7 +725,7 @@ async function aplicarResolucionDisputa(io, solicitudId, resolucion, montoReembo
   await notificarUsuario(io, solicitud.usuarioId, {
     tipo: 'disputa_resuelta',
     titulo: 'Disputa resuelta — devolución en proceso 💰',
-    cuerpo: `Devolución de $${Math.round(monto).toLocaleString('es-CL')} en proceso. ${resultado.automatico ? AVISO_DEVUELTO_TARJETA : AVISO_ACEPTAR_REEMBOLSO}`,
+    cuerpo: `Devolución de $${Math.round(monto).toLocaleString('es-CL')} en proceso. ${porAceptar ? AVISO_ACEPTAR_REEMBOLSO : AVISO_DEVUELTO_TARJETA}`,
     solicitudId: solicitud.id,
   });
   await notificarTecnico(io, solicitud.tecnicoId, {
@@ -1371,11 +1400,13 @@ exports.cancelar = async (req, res, next) => {
 
     const r = evaluarCancelacion(solicitud, solicitud.pagos, rol);
     if (!r.permitido) throw new AppError(r.mensaje, r.status);
+    // Queda anotado aunque la app mande el motivo genérico
+    const motivoFinal = r.noLlego ? 'El técnico no llegó' : motivo;
 
     // Solo una petición pasa de aquí (doble toque o dos teléfonos): evita devolver dos veces
     const tomada = await prisma.solicitud.updateMany({
       where: { id: solicitud.id, estado: solicitud.estado },
-      data: { estado: 'CANCELADO', canceladoAt: new Date(), motivoCancelacion: motivo },
+      data: { estado: 'CANCELADO', canceladoAt: new Date(), motivoCancelacion: motivoFinal },
     });
     if (tomada.count === 0) throw new AppError('La solicitud cambió mientras la cancelabas. Vuelve a intentarlo.', 409);
 
@@ -1419,10 +1450,10 @@ exports.cancelar = async (req, res, next) => {
         autorId: id,
         tecnicoId: solicitud.tecnicoId,
         estadoAnterior: solicitud.estado,
-        tardia: r.tardia,
+        tardia: r.tardia || r.noLlego, // la falta es del técnico
         cargoVisita: r.cargoVisita,
         montoReembolsado: reembolsado,
-        motivo,
+        motivo: motivoFinal,
       },
     });
 
@@ -1436,6 +1467,7 @@ exports.cancelar = async (req, res, next) => {
         titulo: 'Trabajo cancelado',
         cuerpo: r.cargoVisita
           ? `El cliente canceló "${solicitud.trabajo}". Se te reconoce un cargo de visita de ${pesos(r.cargoVisita)}.`
+          : r.noLlego ? `El cliente canceló "${solicitud.trabajo}" porque no llegaste a tiempo.`
           : `El cliente canceló "${solicitud.trabajo}". Sin costo para ti.`,
         solicitudId: solicitud.id,
       });

@@ -137,6 +137,10 @@ async function prepararPagoAdicional(solicitud) {
   if (solicitud.modTarifaEstado !== 'aceptada') {
     throw new AppError('No hay un adicional aceptado pendiente de pago', 409);
   }
+  // Con un reclamo abierto, o resuelto devolviendo plata, ya no se cobra
+  if (solicitud.disputaEstado === 'abierta' || String(solicitud.disputaResolucion || '').startsWith('reembolso')) {
+    throw new AppError('Este trabajo tiene un reclamo: no hay adicional por pagar', 409);
+  }
   const pagoInicial = await prisma.pago.findFirst({ where: { solicitudId: solicitud.id, tipo: 'inicial' } });
   if (!pagoInicial) throw new AppError('No existe el pago inicial de esta solicitud', 409);
 

@@ -16,6 +16,15 @@ const anulable = (pago, ahora = new Date()) =>
 
 const ESTADOS_CANCELABLES = ['PENDIENTE', 'CON_POSTULANTES', 'CONFIRMADO', 'EN_CAMINO'];
 
+// "No llegó": pasados 30 min de la hora estimada de llegada, cancelar no cuesta
+const MARGEN_NO_LLEGO_MS = 30 * 60 * 1000;
+const ETA_POR_DEFECTO_MIN = 15;
+function noLlegoDesde(s) {
+  if (s.estado !== 'EN_CAMINO' || !s.tecnicoEnCaminoAt) return null;
+  const eta = s.postulaciones?.find(p => p.tecnicoId === s.tecnicoId)?.tiempoEta || ETA_POR_DEFECTO_MIN;
+  return new Date(new Date(s.tecnicoEnCaminoAt).getTime() + eta * 60 * 1000 + MARGEN_NO_LLEGO_MS);
+}
+
 // Flow no devuelve la plata sola: quien la recibe tiene que aceptarla
 const AVISO_ACEPTAR_REEMBOLSO = 'Para recibir la devolución debes aceptarla en el correo que te enviará Flow.';
 // Lo cobrado con la tarjeta guardada y anulado a tiempo no pide nada al cliente
@@ -57,13 +66,16 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
 
   let cargo = 0;
   let tardia = false;
+  let noLlego = false;
   if (total > 0) {
     if (porTarifa) {
       cargo = CARGO_VISITA;
     } else if (rol === 'usuario') {
       if (solicitud.estado === 'EN_CAMINO') {
         const salio = solicitud.tecnicoEnCaminoAt;
-        if (salio && ahora - new Date(salio) > GRACIA_CLIENTE_MS) cargo = CARGO_VISITA;
+        const limite = noLlegoDesde(solicitud);
+        noLlego = !!limite && ahora >= limite;
+        if (!noLlego && salio && ahora - new Date(salio) > GRACIA_CLIENTE_MS) cargo = CARGO_VISITA;
       } else if (faltaAgenda !== null && faltaAgenda > 0 && faltaAgenda < ANTICIPO_AGENDADO_MS) {
         // Si la hora ya pasó y el técnico no ha salido, cancelar no cuesta
         cargo = CARGO_VISITA;
@@ -88,6 +100,7 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
       + (cargo ? ` El cargo de visita de ${pesos(cargo)} que paga el cliente es para FixYa.` : '');
   } else if (rol === 'usuario') {
     if (total === 0) mensaje = 'No se te cobra nada.';
+    else if (noLlego) mensaje = `Tu técnico no ha llegado: no se te cobra nada y se te devuelven los ${pesos(reembolso)} completos.`;
     else if (cargo === 0) mensaje = `Se te devuelven los ${pesos(reembolso)} completos.`;
     else mensaje = `Se cobra un cargo de visita de ${pesos(cargo)} y se te devuelven ${pesos(reembolso)}.`;
     const conTarjeta = retenidos.every(p => p.proveedorData?.conTarjeta);
@@ -104,10 +117,10 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
       + (tardia ? ' Quedará registrada como cancelación tardía.' : ' No tiene penalización.');
   }
 
-  return { permitido: true, porTarifa, total, cargoVisita: cargo, cargoParaTecnico, reembolso, tardia, mensaje };
+  return { permitido: true, porTarifa, noLlego, total, cargoVisita: cargo, cargoParaTecnico, reembolso, tardia, mensaje };
 }
 
 module.exports = {
-  evaluarCancelacion, anulable, CARGO_VISITA, GRACIA_CLIENTE_MS, GRACIA_TECNICO_MS,
+  evaluarCancelacion, noLlegoDesde, anulable, CARGO_VISITA, GRACIA_CLIENTE_MS, GRACIA_TECNICO_MS,
   ANTICIPO_AGENDADO_MS, PLAZO_TARIFA_MS, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA,
 };
