@@ -117,6 +117,7 @@ router.get('/solicitud/:solicitudId', authenticate, soloRol('usuario'), async (r
 
     // La insignia SEC solo si está vigente (no vencida)
     res.json({
+      total: solicitud.totalFinal || solicitud.totalEstimado, // monto de ESTE pedido
       postulaciones: postulaciones.filter(p => !ocupados.has(p.tecnicoId)).map(p => {
         const { secVencimiento, ...tec } = p.tecnico;
         return { ...p, tecnico: { ...tec, secVerificado: secVigente(p.tecnico) } };
