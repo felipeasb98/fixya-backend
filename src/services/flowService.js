@@ -126,4 +126,41 @@ async function consultarReembolso(token) {
   return { ok: res.ok && !data.code, data };
 }
 
-module.exports = { crearPago, confirmarPago, reembolsar, consultarReembolso };
+// ── Tarjeta guardada (Cargo Automático de Flow) ──────────────
+// Flow guarda la tarjeta; aquí solo queda el id del cliente en Flow, la
+// marca y los últimos 4 dígitos.
+async function llamarFlow(metodo, ruta, datos) {
+  const { apiKey, secretKey } = getKeys();
+  const params = { apiKey, ...datos };
+  params.s = firmar(params, secretKey);
+
+  const query = new URLSearchParams(params).toString();
+  const res = await fetch(
+    metodo === 'GET' ? `${FLOW_API_URL}${ruta}?${query}` : `${FLOW_API_URL}${ruta}`,
+    metodo === 'GET' ? undefined : {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: query,
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok && !data.code, data };
+}
+
+const crearClienteFlow = ({ nombre, email, externalId }) =>
+  llamarFlow('POST', '/customer/create', { name: nombre, email, externalId });
+
+// Devuelve la página de Flow donde el cliente escribe su tarjeta
+const registrarTarjeta = ({ customerId, urlRetorno }) =>
+  llamarFlow('POST', '/customer/register', { customerId, url_return: urlRetorno });
+
+const estadoRegistroTarjeta = (token) =>
+  llamarFlow('GET', '/customer/getRegisterStatus', { token });
+
+const eliminarTarjeta = (customerId) =>
+  llamarFlow('POST', '/customer/unRegister', { customerId });
+
+module.exports = {
+  crearPago, confirmarPago, reembolsar, consultarReembolso,
+  crearClienteFlow, registrarTarjeta, estadoRegistroTarjeta, eliminarTarjeta,
+};

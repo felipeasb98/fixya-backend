@@ -22,6 +22,11 @@ model Usuario {
   bloqueadoAt      DateTime?
   resetTokenHash   String?
   resetTokenExp    DateTime?
+  // Tarjeta guardada en Flow (aquí no hay datos de la tarjeta)
+  flowCustomerId        String?
+  tarjetaMarca          String?
+  tarjetaUltimos4       String?
+  tarjetaRegistradaAt   DateTime?
   createdAt        DateTime    @default(now())
   updatedAt        DateTime    @updatedAt
 

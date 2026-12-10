@@ -8,7 +8,10 @@ const { soloRol } = require('../middlewares/soloRol');
 const { AppError } = require('../utils/AppError');
 const { desglosarPagoCliente } = require('../utils/helpers');
 const { notificarTecnico, notificarUsuario } = require('../services/notificacionService');
-const { crearPago, confirmarPago, reembolsar } = require('../services/flowService');
+const {
+  crearPago, confirmarPago, reembolsar,
+  crearClienteFlow, registrarTarjeta, estadoRegistroTarjeta, eliminarTarjeta,
+} = require('../services/flowService');
 const { datosReembolso, revisarReembolso } = require('../services/reembolsosService');
 const { AVISO_ACEPTAR_REEMBOLSO } = require('../utils/cancelacion');
 
@@ -414,6 +417,94 @@ router.get('/historial', authenticate, async (req, res, next) => {
       ? publicos.map(({ proveedorData, proveedorId, reembolsoEstado, reembolsoMonto, ...p }) => p)
       : publicos;
     res.json({ pagos: visibles, resumen });
+  } catch (err) { next(err); }
+});
+
+// ─────────────────────────────────────────────────────────────
+// Tarjeta guardada del cliente (Cargo Automático de Flow). La tarjeta se
+// escribe en la página de Flow; aquí solo quedan marca y últimos 4 dígitos.
+// ─────────────────────────────────────────────────────────────
+const tarjetaDe = (u) => (u?.tarjetaUltimos4 ? { marca: u.tarjetaMarca, ultimos4: u.tarjetaUltimos4 } : null);
+
+// En pruebas se muestra lo que respondió Flow, para saber qué falta activar
+function errorFlow(mensaje, data) {
+  console.error('[tarjeta]', mensaje, JSON.stringify(data));
+  const detalle = process.env.FLOW_ENV !== 'production' && data?.message ? ` (Flow: ${data.message})` : '';
+  return new AppError(mensaje + detalle, 502);
+}
+
+router.get('/tarjeta', authenticate, soloRol('usuario'), async (req, res, next) => {
+  try {
+    const usuario = await prisma.usuario.findUnique({ where: { id: req.user.id } });
+    res.json({ tarjeta: tarjetaDe(usuario) });
+  } catch (err) { next(err); }
+});
+
+router.post('/tarjeta/registrar', authenticate, soloRol('usuario'), async (req, res, next) => {
+  try {
+    const usuario = await prisma.usuario.findUnique({ where: { id: req.user.id } });
+    if (!usuario) throw new AppError('Usuario no encontrado', 404);
+
+    let customerId = usuario.flowCustomerId;
+    if (!customerId) {
+      const creado = await crearClienteFlow({ nombre: usuario.nombre, email: usuario.email, externalId: usuario.id });
+      if (!creado.ok || !creado.data.customerId) throw errorFlow('No se pudo preparar el registro de la tarjeta.', creado.data);
+      customerId = creado.data.customerId;
+      await prisma.usuario.update({ where: { id: usuario.id }, data: { flowCustomerId: customerId } });
+    }
+
+    const baseUrl = process.env.BACKEND_URL || 'https://fixya-backend-production.up.railway.app';
+    const registro = await registrarTarjeta({ customerId, urlRetorno: `${baseUrl}/api/pagos/tarjeta/retorno` });
+    if (!registro.ok || !registro.data.token) throw errorFlow('No se pudo abrir el registro de la tarjeta.', registro.data);
+
+    res.json({ url: `${registro.data.url}?token=${registro.data.token}` });
+  } catch (err) { next(err); }
+});
+
+// Flow devuelve aquí al cliente con un token: el resultado se le pregunta a
+// Flow, así una llamada falsa no cambia nada.
+async function retornoTarjeta(req, res) {
+  const token = req.body?.token || req.query?.token;
+  const frontendUrl = process.env.FRONTEND_APP_URL || 'https://felipeasb98.github.io/fixya-app';
+  const volver = (resultado) => res.redirect(`${frontendUrl}/app.html?tarjeta=${resultado}`);
+
+  if (typeof token !== 'string' || !token) return volver('error');
+  try {
+    const estado = await estadoRegistroTarjeta(token);
+    const d = estado.data;
+    if (!estado.ok || String(d.status) !== '1' || !d.customerId || !d.last4CardDigits) {
+      console.error('[tarjeta] registro no completado', JSON.stringify({ status: d.status, message: d.message }));
+      return volver('fallido');
+    }
+    await prisma.usuario.updateMany({
+      where: { flowCustomerId: d.customerId },
+      data: {
+        tarjetaMarca:        d.creditCardType || 'Tarjeta',
+        tarjetaUltimos4:     String(d.last4CardDigits),
+        tarjetaRegistradaAt: new Date(),
+      },
+    });
+    volver('ok');
+  } catch (err) {
+    console.error('[tarjeta] error al revisar el registro', err.message);
+    volver('error');
+  }
+}
+router.get('/tarjeta/retorno', retornoTarjeta);
+router.post('/tarjeta/retorno', retornoTarjeta);
+
+router.delete('/tarjeta', authenticate, soloRol('usuario'), async (req, res, next) => {
+  try {
+    const usuario = await prisma.usuario.findUnique({ where: { id: req.user.id } });
+    if (usuario?.flowCustomerId && usuario.tarjetaUltimos4) {
+      const quitada = await eliminarTarjeta(usuario.flowCustomerId);
+      if (!quitada.ok) throw errorFlow('No se pudo quitar la tarjeta.', quitada.data);
+    }
+    await prisma.usuario.update({
+      where: { id: req.user.id },
+      data: { tarjetaMarca: null, tarjetaUltimos4: null, tarjetaRegistradaAt: null },
+    });
+    res.json({ message: 'Tarjeta quitada', tarjeta: null });
   } catch (err) { next(err); }
 });
 
