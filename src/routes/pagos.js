@@ -13,6 +13,7 @@ const {
 } = require('../services/flowService');
 const { revisarReembolso } = require('../services/reembolsosService');
 const { tarjetaDe, registrarPagoConfirmado, prepararPagoAdicional, cobrarConTarjeta } = require('../services/cobrosService');
+const { pagarAntesDe } = require('../utils/plazos');
 
 // ─────────────────────────────────────────────────────────────
 // POST /api/pagos/iniciar
@@ -53,6 +54,11 @@ router.post('/iniciar', authenticate, soloRol('usuario'), [
       }
     }
 
+    // Con plazo para pagar, la orden de Flow vence junto con él
+    const limite = pagarAntesDe(solicitud, []);
+    const quedan = limite ? Math.floor((limite - Date.now()) / 1000) : null;
+    if (limite && quedan <= 0) throw new AppError('Se venció el plazo para pagar. Elige de nuevo un técnico.', 409);
+
     const monto       = solicitud.totalFinal || solicitud.totalEstimado;
     // El cliente paga valor × 1.10: el técnico recibe el valor, FixYa el 10%
     const comisionPct = solicitud.tecnico?.comisionPct || 10;
@@ -88,6 +94,7 @@ router.post('/iniciar', authenticate, soloRol('usuario'), [
       email:           solicitud.usuario.email,
       urlConfirmacion: `${baseUrl}/api/pagos/webhook/flow`,
       urlRetorno:      `${baseUrl}/api/pagos/retorno`,
+      timeout:         quedan,
     });
 
     // Guardar token de Flow
@@ -101,6 +108,7 @@ router.post('/iniciar', authenticate, soloRol('usuario'), [
       pagoId: pago.id,
       urlPago,
       monto,
+      pagarAntesDe: limite,
       tarjeta: tarjetaDe(solicitud.usuario),
       desglose: {
         manoDeObra:  solicitud.moBase,
@@ -305,10 +313,11 @@ router.post('/retorno', async (req, res) => {
 router.get('/historial', authenticate, async (req, res, next) => {
   try {
     const { rol, id } = req.user;
+    // "vencido" = intento que quedó fuera de plazo: solo se muestra si hubo que devolverlo
     const where = rol === 'usuario'
-      ? { solicitud: { usuarioId: id } }
+      ? { solicitud: { usuarioId: id }, NOT: { tipo: 'vencido', estado: 'PENDIENTE' } }
       // PENDIENTE es un intento que el cliente no completó en Flow: no es plata del técnico
-      : { tecnicoId: id, estado: { not: 'PENDIENTE' } };
+      : { tecnicoId: id, estado: { not: 'PENDIENTE' }, tipo: { not: 'vencido' } };
 
     const pagos = await prisma.pago.findMany({
       where,

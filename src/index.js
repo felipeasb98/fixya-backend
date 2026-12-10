@@ -10,6 +10,7 @@ const { initSocket } = require('./services/socketService');
 const { liberarPagosVencidos } = require('./services/liberarPagosService');
 const { revisarReembolsosAbiertos } = require('./services/reembolsosService');
 const { enviarAjustesSinRevision } = require('./services/ajustesService');
+const { liberarElegidosSinPago } = require('./services/plazoPagoService');
 const { errorHandler } = require('./middlewares/errorHandler');
 const { rateLimiter } = require('./middlewares/rateLimiter');
 
@@ -101,6 +102,9 @@ server.listen(PORT, () => {
   // Ajustes de tarifa que soporte no respondió en 15 min: pasan al cliente
   enviarAjustesSinRevision(io);
   setInterval(() => enviarAjustesSinRevision(io), 60 * 1000);
+  // Técnico elegido y sin pago pasado el plazo: queda libre
+  liberarElegidosSinPago(io);
+  setInterval(() => liberarElegidosSinPago(io), 60 * 1000);
 });
 
 module.exports = { app, server, io };

@@ -13,6 +13,7 @@ const { tarjetaDe, devolver, prepararPagoAdicional, cobrarConTarjeta } = require
 const { evaluarCancelacion, horaLlegada, noLlegoDesde, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA } = require('../utils/cancelacion');
 const { solicitudesVetadas, tecnicosQueCancelaron } = require('../utils/vetos');
 const { tecnicosOcupados } = require('../utils/ocupado');
+const { pagarAntesDe, ofertaVencida } = require('../utils/plazos');
 
 
 
@@ -173,7 +174,8 @@ exports.disponibles = async (req, res, next) => {
       distanciaKm: (oLat != null && oLng != null && s.latitud && s.longitud)
         ? calcularDistanciaKm(oLat, oLng, s.latitud, s.longitud)
         : null,
-      yaPostulado: s.postulaciones.length > 0,
+      // Con la oferta vencida lo vuelve a ver, para ofrecer otra hora
+      yaPostulado: s.postulaciones.some(p => !ofertaVencida(p, s.agendado)),
     }));
 
     res.json({ solicitudes: resultado });
@@ -227,7 +229,7 @@ exports.misTrabajos = async (req, res, next) => {
     // pago ya entró (escrowAt se fija al confirmarse el pago).
     const trabajos = solicitudes.map(s => {
       const pagado = s.pagos.some(p => p.escrowAt);
-      return { ...(pagado ? s : ocultarDatosCliente(s)), pagado };
+      return { ...(pagado ? s : ocultarDatosCliente(s)), pagado, pagarAntesDe: pagarAntesDe(s) };
     });
 
     res.json({ trabajos });
@@ -303,6 +305,7 @@ exports.obtener = async (req, res, next) => {
     // cancelar sin costo porque no llegó
     if (esCliente || esTecnico) solicitud.llegadaComprometidaAt = horaLlegada(solicitud);
     if (esCliente) solicitud.noLlegoDesde = noLlegoDesde(solicitud);
+    if (esCliente) solicitud.pagarAntesDe = pagarAntesDe(solicitud);
 
     // Simétrico: el cliente recibe el teléfono del técnico solo con el pago ya en escrow
     if (rol === 'usuario' && solicitud.tecnico && !solicitud.pagos.some(p => p.escrowAt)) {
@@ -355,6 +358,10 @@ exports.elegirTecnico = async (req, res, next) => {
     });
     if (!postulacion) throw new AppError('Este técnico no se postuló', 400);
 
+    if (ofertaVencida(postulacion, solicitud.agendado)) {
+      throw new AppError('La oferta de este técnico venció: ya pasó la hora a la que podía llegar. Elige a otro.', 409);
+    }
+
     // Pudo tomar otro trabajo inmediato después de postular a este
     if (!solicitud.agendado && (await tecnicosOcupados([tecnicoId])).has(tecnicoId)) {
       throw new AppError('Ese técnico acaba de tomar otro trabajo. Elige a otro.', 409);
@@ -366,6 +373,7 @@ exports.elegirTecnico = async (req, res, next) => {
       data: {
         tecnicoId,
         estado: 'CONFIRMADO',
+        elegidoAt: new Date(), // desde aquí corre el plazo para pagar
         postulaciones: {
           updateMany: {
             where: { tecnicoId },

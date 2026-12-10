@@ -22,7 +22,8 @@ function firmar(params, secretKey) {
 }
 
 // ── Crear pago en Flow ────────────────────────────────────────
-async function crearPago({ commerceOrder, amount, subject, email, urlConfirmacion, urlRetorno }) {
+// timeout: segundos tras los cuales Flow ya no deja pagar la orden (opcional)
+async function crearPago({ commerceOrder, amount, subject, email, urlConfirmacion, urlRetorno, timeout }) {
   const { apiKey, secretKey } = getKeys();
 
   const params = {
@@ -35,6 +36,7 @@ async function crearPago({ commerceOrder, amount, subject, email, urlConfirmacio
     urlReturn:       urlRetorno,
     currency:        'CLP',
     paymentMethod:   9,
+    ...(timeout && { timeout: Math.round(timeout) }),
   };
 
   params.s = firmar(params, secretKey);

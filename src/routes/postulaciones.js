@@ -11,6 +11,7 @@ const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
 const { notificarUsuario } = require('../services/notificacionService');
 const { solicitudesVetadas } = require('../utils/vetos');
 const { tecnicosOcupados, MSJ_OCUPADO } = require('../utils/ocupado');
+const { ofertaVencida } = require('../utils/plazos');
 
 
 
@@ -132,10 +133,13 @@ router.get('/solicitud/:solicitudId', authenticate, soloRol('usuario'), async (r
       ? await tecnicosOcupados(postulaciones.map(p => p.tecnicoId))
       : new Set();
 
+    // Tampoco se ofrece la que ya venció (pasó la hora a la que dijo que llegaba)
+    const vigente = (p) => !ocupados.has(p.tecnicoId) && !(eligiendo && ofertaVencida(p, solicitud.agendado));
+
     // La insignia SEC solo si está vigente (no vencida)
     res.json({
       total: solicitud.totalFinal || solicitud.totalEstimado, // monto de ESTE pedido
-      postulaciones: postulaciones.filter(p => !ocupados.has(p.tecnicoId)).map(p => {
+      postulaciones: postulaciones.filter(vigente).map(p => {
         const { secVencimiento, ...tec } = p.tecnico;
         // Si ya no alcanza a la hora que dijo, se muestra desde ahora más el viaje
         const llegadaEstimada = !solicitud.agendado && p.llegadaAt

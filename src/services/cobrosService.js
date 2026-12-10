@@ -79,18 +79,52 @@ async function devolver(pago, { amount, receiverEmail, aparte }) {
   return { ok: r.ok, automatico: false, data: r.data, campos: r.ok ? { ...datosReembolso(r.data, pedir), ...extra } : {} };
 }
 
+// El plazo para pagar había vencido y la plata llegó igual: se devuelve completa.
+// El pago no queda con escrowAt, así no cuenta como pagado en ninguna parte.
+async function devolverFueraDePlazo(io, pago, resultado, token) {
+  // Primero se toma el registro: dos avisos a la vez no devuelven dos veces
+  const tomado = await prisma.pago.updateMany({
+    where: { id: pago.id, estado: 'PENDIENTE' },
+    data: { estado: 'REEMBOLSADO', proveedorData: resultado, proveedorId: token },
+  });
+  if (!tomado.count) return 'vencido';
+
+  const usuario = await prisma.usuario.findUnique({ where: { id: pago.solicitud.usuarioId }, select: { email: true } });
+  const devuelto = await devolver(
+    { ...pago, proveedorData: resultado, proveedorId: token },
+    { amount: pago.monto, receiverEmail: usuario.email },
+  ).catch(() => ({ ok: false }));
+  if (!devuelto.ok) {
+    await prisma.pago.update({ where: { id: pago.id }, data: { estado: 'PENDIENTE' } });
+    console.error(`[REEMBOLSO PENDIENTE] pago ${pago.id} · $${pago.monto} · pagado fuera de plazo`);
+    return 'vencido';
+  }
+  await prisma.pago.update({ where: { id: pago.id }, data: devuelto.campos });
+  await notificarUsuario(io, pago.solicitud.usuarioId, {
+    tipo:        'pago_devuelto',
+    titulo:      'Devolución en proceso',
+    cuerpo:      `El plazo para pagar ya había vencido: te devolvemos ${pesos(pago.monto)}.${devuelto.automatico ? '' : ' ' + AVISO_ACEPTAR_REEMBOLSO}`,
+    solicitudId: pago.solicitudId,
+  });
+  return 'vencido';
+}
+
 // Deja retenido un pago que Flow da por aprobado. Devuelve false si ya estaba
-// registrado. token = orden de la página de Flow (null con tarjeta guardada).
+// registrado y 'vencido' si llegó fuera de plazo. token = orden de la página de
+// Flow (null con tarjeta guardada).
 async function registrarPagoConfirmado(io, pago, resultado, token) {
   // Flow puede repetir el aviso: un pago ya retenido, liberado o devuelto no
   // retrocede. El "where" por estado impide registrarlo dos veces a la vez.
   const tomado = await prisma.pago.updateMany({
-    where: { id: pago.id, estado: 'PENDIENTE' },
+    where: { id: pago.id, estado: 'PENDIENTE', tipo: { not: 'vencido' } },
     data: { estado: 'EN_ESCROW', escrowAt: new Date(), proveedorData: resultado, proveedorId: token },
   });
   if (tomado.count === 0) {
+    const actual = await prisma.pago.findUnique({ where: { id: pago.id }, include: { solicitud: true } });
+    if (actual?.tipo === 'vencido' && actual.estado === 'PENDIENTE') {
+      return devolverFueraDePlazo(io, actual, resultado, token);
+    }
     // Otra orden del mismo pago también se aprobó: el cliente pagó dos veces
-    const actual = await prisma.pago.findUnique({ where: { id: pago.id }, select: { proveedorId: true } });
     if (token && actual && actual.proveedorId !== token) {
       console.error(`[PAGO DUPLICADO] pago ${pago.id} · $${pago.monto} · segunda orden aprobada: devolver`);
     }
@@ -172,6 +206,29 @@ async function prepararPagoAdicional(solicitud) {
 // veces: antes revisa la orden de la página de Flow y el intento anterior.
 const cobrosEnCurso = new Set(); // basta con una sola instancia del servidor
 
+// ¿La plata de un pago pendiente ya entró? Si entró, la deja registrada.
+// 'sin-saber': hay un cargo en curso o Flow no responde por un intento anterior.
+async function revisarCobroPendiente(io, pago) {
+  if (cobrosEnCurso.has(pago.id)) return 'sin-saber';
+  if (pago.proveedorId) {
+    const web = await confirmarPago(pago.proveedorId);
+    if (web.ok) {
+      await registrarPagoConfirmado(io, pago, web, pago.proveedorId);
+      return 'pagado';
+    }
+  }
+  const previo = pago.proveedorData?.cargo;
+  if (previo) {
+    const estado = await consultarPorOrden(previo.commerceOrder);
+    if (!estado.ok) return 'sin-saber';
+    if (Number(estado.data.status) === 2) {
+      await registrarPagoConfirmado(io, pago, resultadoCargo(previo.commerceOrder, estado.data), null);
+      return 'pagado';
+    }
+  }
+  return 'sin-pago';
+}
+
 async function cobrarConTarjeta(io, pagoId) {
   const no = (mensaje, extra) => ({ ok: false, mensaje, ...extra });
   if (cobrosEnCurso.has(pagoId)) return no('El cobro ya está en curso.');
@@ -205,6 +262,8 @@ async function cobrarConTarjeta(io, pagoId) {
       }
     }
 
+    if (pago.tipo === 'vencido') return no('Se venció el plazo para pagar. Elige de nuevo un técnico.');
+
     const intento = (previo?.intento || 0) + 1;
     const commerceOrder = `tc${pago.id.replace(/-/g, '')}${intento}`;
     await prisma.pago.updateMany({
@@ -231,6 +290,8 @@ async function cobrarConTarjeta(io, pagoId) {
     }
 
     const registrado = await registrarPagoConfirmado(io, pago, resultadoCargo(commerceOrder, cargo.data), null);
+    // El plazo venció mientras se cobraba: ya quedó devuelto
+    if (registrado === 'vencido') return no('Se venció el plazo para pagar: el cobro se te devuelve.');
     if (!registrado) {
       // Mientras se cobraba, entró el pago por la página de Flow: se anula este cargo
       const anulado = await anularCargo(cargo.data.flowOrder).catch(() => ({ ok: false }));
@@ -249,4 +310,4 @@ const resultadoCargo = (commerceOrder, d) => ({
   fecha: d.paymentData?.date, medio: d.paymentData?.media,
 });
 
-module.exports = { tarjetaDe, devolver, registrarPagoConfirmado, prepararPagoAdicional, cobrarConTarjeta };
+module.exports = { tarjetaDe, devolver, registrarPagoConfirmado, revisarCobroPendiente, prepararPagoAdicional, cobrarConTarjeta };
