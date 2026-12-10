@@ -12,6 +12,8 @@ const { notificarUsuario } = require('../services/notificacionService');
 const { solicitudesVetadas } = require('../utils/vetos');
 const { tecnicosOcupados, MSJ_OCUPADO } = require('../utils/ocupado');
 const { ofertaVencida } = require('../utils/plazos');
+const { direccionAproximada } = require('../utils/direccion');
+const { emitirAUsuario } = require('../services/socketService');
 
 
 
@@ -151,14 +153,61 @@ router.get('/solicitud/:solicitudId', authenticate, soloRol('usuario'), async (r
   } catch (err) { next(err); }
 });
 
-// DELETE /api/postulaciones/:solicitudId — Técnico cancela su postulación
+// El pedido todavía espera que el cliente elija
+const ESTADOS_ABIERTOS = ['PENDIENTE', 'CON_POSTULANTES'];
+
+// GET /api/postulaciones/mias — A qué postuló el técnico y todavía está abierto
+router.get('/mias', authenticate, soloRol('tecnico'), async (req, res, next) => {
+  try {
+    const postulaciones = await prisma.postulacion.findMany({
+      where: { tecnicoId: req.user.id, solicitud: { estado: { in: ESTADOS_ABIERTOS } } },
+      include: { solicitud: true },
+      orderBy: { createdAt: 'desc' },
+    });
+    // Con otro inmediato asignado, el cliente no ve sus ofertas a pedidos inmediatos
+    const ocupado = (await tecnicosOcupados([req.user.id])).has(req.user.id);
+
+    res.json({
+      postulaciones: postulaciones.map(({ solicitud: s, llegadaAt }) => ({
+        solicitudId:   s.id,
+        trabajo:       s.trabajo,
+        urgencia:      s.urgencia,
+        agendado:      s.agendado,
+        fechaAgendada: s.fechaAgendada,
+        bloqueHorario: s.bloqueHorario,
+        // Antes del pago: solo el rango de la calle
+        direccion:     direccionAproximada(s.direccion, s.comuna),
+        totalEstimado: s.totalEstimado,
+        llegadaAt,
+        enPausa:       !s.agendado && ocupado,
+      })),
+    });
+  } catch (err) { next(err); }
+});
+
+// DELETE /api/postulaciones/:solicitudId — Técnico retira su postulación
 router.delete('/:solicitudId', authenticate, soloRol('tecnico'), async (req, res, next) => {
   try {
+    const { solicitudId } = req.params;
+    const solicitud = await prisma.solicitud.findUnique({ where: { id: solicitudId } });
+    if (!solicitud) throw new AppError('Postulación no encontrada', 404);
+    // Ya elegido, la postulación guarda la hora comprometida: se cancela el trabajo
+    if (!ESTADOS_ABIERTOS.includes(solicitud.estado)) {
+      throw new AppError('El cliente ya eligió: no puedes retirar esta oferta', 409);
+    }
+
     const deleted = await prisma.postulacion.deleteMany({
-      where: { solicitudId: req.params.solicitudId, tecnicoId: req.user.id },
+      where: { solicitudId, tecnicoId: req.user.id, solicitud: { estado: { in: ESTADOS_ABIERTOS } } },
     });
     if (deleted.count === 0) throw new AppError('Postulación no encontrada', 404);
-    res.json({ message: 'Postulación cancelada' });
+
+    if (!await prisma.postulacion.count({ where: { solicitudId } })) {
+      await prisma.solicitud.updateMany({ where: { id: solicitudId, estado: 'CON_POSTULANTES' }, data: { estado: 'PENDIENTE' } });
+    }
+    // Solo en vivo (sin notificación guardada): la lista del cliente se actualiza
+    emitirAUsuario(solicitud.usuarioId, 'notif:oferta_retirada', { solicitudId });
+
+    res.json({ message: 'Oferta retirada' });
   } catch (err) { next(err); }
 });
 

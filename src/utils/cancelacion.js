@@ -8,6 +8,7 @@ const GRACIA_CLIENTE_MS = 5 * 60 * 1000;           // desde que el técnico sale
 const GRACIA_TECNICO_MS = 10 * 60 * 1000;          // desde que entra el pago
 const ANTICIPO_AGENDADO_MS = 12 * 60 * 60 * 1000;  // agendados: libre hasta 12 h antes
 const PLAZO_TARIFA_MS = 10 * 60 * 1000;            // respuesta del cliente al ajuste
+const PLAZO_AUSENTE_MS = 15 * 60 * 1000;           // espera del técnico si no hay nadie
 
 // Un cargo a la tarjeta guardada solo se puede anular completo y el primer día
 const PLAZO_ANULAR_MS = 24 * 60 * 60 * 1000;
@@ -40,7 +41,8 @@ function horaLlegada(s, pagos = s.pagos) {
 }
 
 function noLlegoDesde(s, pagos = s.pagos) {
-  if (!['CONFIRMADO', 'EN_CAMINO'].includes(s.estado)) return null;
+  // Si avisó que está en la puerta y no hay nadie, ya llegó
+  if (!['CONFIRMADO', 'EN_CAMINO'].includes(s.estado) || s.clienteAusenteAt) return null;
   let hora = horaLlegada(s, pagos);
   const pagado = pagadoAt(pagos);
   // Agendado: el final del bloque (o el pago más el viaje, si entró más tarde)
@@ -54,6 +56,15 @@ function noLlegoDesde(s, pagos = s.pagos) {
     hora = new Date(new Date(s.tecnicoEnCaminoAt).getTime() + viajeMs(postulacionElegida(s)));
   }
   return hora ? new Date(hora.getTime() + MARGEN_NO_LLEGO_MS) : null;
+}
+
+// El técnico avisó que no hay nadie: desde cuándo puede retirarse. La espera se
+// cuenta desde la hora comprometida si avisó antes de ella.
+function retiroPorAusenciaDesde(s, pagos = s.pagos) {
+  if (s.estado !== 'EN_CAMINO' || !s.clienteAusenteAt) return null;
+  const comprometida = s.agendado ? s.fechaAgendada : horaLlegada(s, pagos);
+  const desde = Math.max(new Date(s.clienteAusenteAt).getTime(), comprometida ? new Date(comprometida).getTime() : 0);
+  return new Date(desde + PLAZO_AUSENTE_MS);
 }
 
 // Flow no devuelve la plata sola: quien la recibe tiene que aceptarla
@@ -95,11 +106,15 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
     ? new Date(solicitud.fechaAgendada) - ahora
     : null;
 
+  // Esperó en la puerta el plazo completo y el cliente no apareció
+  const desdeAusencia = rol === 'tecnico' ? retiroPorAusenciaDesde(solicitud, pagos) : null;
+  const porAusencia = !!desdeAusencia && ahora >= desdeAusencia;
+
   let cargo = 0;
   let tardia = false;
   let noLlego = false;
   if (total > 0) {
-    if (porTarifa) {
+    if (porTarifa || porAusencia) {
       cargo = CARGO_VISITA;
     } else if (rol === 'usuario') {
       // Pasada la hora de llegada, haya salido o no, no se cobra
@@ -109,7 +124,8 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
         cargo = 0;
       } else if (solicitud.estado === 'EN_CAMINO') {
         const salio = solicitud.tecnicoEnCaminoAt;
-        if (salio && ahora - new Date(salio) > GRACIA_CLIENTE_MS) cargo = CARGO_VISITA;
+        // Con el técnico esperando en la puerta ya no hay minutos de gracia
+        if (solicitud.clienteAusenteAt || (salio && ahora - new Date(salio) > GRACIA_CLIENTE_MS)) cargo = CARGO_VISITA;
       } else if (faltaAgenda !== null && faltaAgenda > 0 && faltaAgenda < ANTICIPO_AGENDADO_MS) {
         // Si la hora ya pasó y el técnico no ha salido, cancelar no cuesta
         cargo = CARGO_VISITA;
@@ -132,6 +148,9 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
   if (porTarifa) {
     mensaje = 'Te retiras porque no se acordó la nueva tarifa. No tiene penalización.'
       + (cargo ? ` El cargo de visita de ${pesos(cargo)} que paga el cliente es para FixYa.` : '');
+  } else if (porAusencia) {
+    mensaje = 'El cliente no apareció. Te retiras sin penalización'
+      + (cargo ? ` y se te reconoce el cargo de visita de ${pesos(cargo)}.` : '.');
   } else if (rol === 'usuario') {
     if (total === 0) mensaje = 'No se te cobra nada.';
     else if (noLlego) mensaje = `Tu técnico no ha llegado: no se te cobra nada y se te devuelven los ${pesos(reembolso)} completos.`;
@@ -149,12 +168,15 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
       ? 'El cliente recibe la devolución completa y su solicitud vuelve a buscar técnico.'
       : 'La solicitud del cliente vuelve a buscar técnico.')
       + (tardia ? ' Quedará registrada como cancelación tardía.' : ' No tiene penalización.');
+    if (desdeAusencia) {
+      mensaje += ` Si esperas ${Math.ceil((desdeAusencia - ahora) / 60000)} min más, puedes retirarte sin penalización y con el cargo de visita.`;
+    }
   }
 
-  return { permitido: true, porTarifa, noLlego, total, cargoVisita: cargo, cargoParaTecnico, reembolso, tardia, mensaje };
+  return { permitido: true, porTarifa, porAusencia, noLlego, total, cargoVisita: cargo, cargoParaTecnico, reembolso, tardia, mensaje };
 }
 
 module.exports = {
-  evaluarCancelacion, horaLlegada, noLlegoDesde, anulable, CARGO_VISITA, GRACIA_CLIENTE_MS, GRACIA_TECNICO_MS,
-  ANTICIPO_AGENDADO_MS, PLAZO_TARIFA_MS, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA,
+  evaluarCancelacion, horaLlegada, noLlegoDesde, retiroPorAusenciaDesde, anulable, CARGO_VISITA, GRACIA_CLIENTE_MS,
+  GRACIA_TECNICO_MS, ANTICIPO_AGENDADO_MS, PLAZO_TARIFA_MS, PLAZO_AUSENTE_MS, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA,
 };

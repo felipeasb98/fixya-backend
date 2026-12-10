@@ -135,6 +135,7 @@ model Solicitud {
   bloqueHorario         String?
   estado                EstadoSolicitud @default(PENDIENTE)
   elegidoAt             DateTime? // el cliente eligió técnico: corre el plazo para pagar
+  clienteAusenteAt      DateTime? // el técnico avisó que no hay nadie en el domicilio
   tecnicoAceptoAt       DateTime?
   tecnicoEnCaminoAt     DateTime?
   trabajoInicioAt       DateTime?

@@ -10,7 +10,7 @@ const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
 const { crearTicketAjusteTarifa } = require('../services/ticketingProvider');
 const { avisarSoporteAjuste } = require('../services/ajustesService');
 const { tarjetaDe, devolver, prepararPagoAdicional, cobrarConTarjeta } = require('../services/cobrosService');
-const { evaluarCancelacion, horaLlegada, noLlegoDesde, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA } = require('../utils/cancelacion');
+const { evaluarCancelacion, horaLlegada, noLlegoDesde, retiroPorAusenciaDesde, CARGO_VISITA, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA } = require('../utils/cancelacion');
 const { solicitudesVetadas, tecnicosQueCancelaron } = require('../utils/vetos');
 const { tecnicosOcupados } = require('../utils/ocupado');
 const { pagarAntesDe, ofertaVencida } = require('../utils/plazos');
@@ -305,6 +305,7 @@ exports.obtener = async (req, res, next) => {
     // cancelar sin costo porque no llegó
     if (esCliente || esTecnico) solicitud.llegadaComprometidaAt = horaLlegada(solicitud);
     if (esCliente) solicitud.noLlegoDesde = noLlegoDesde(solicitud);
+    if (esCliente || esTecnico) solicitud.retiroPorAusenciaDesde = retiroPorAusenciaDesde(solicitud);
     if (esCliente) solicitud.pagarAntesDe = pagarAntesDe(solicitud);
 
     // Simétrico: el cliente recibe el teléfono del técnico solo con el pago ya en escrow
@@ -431,6 +432,52 @@ exports.enCamino = async (req, res, next) => {
     });
 
     res.json({ message: 'Estado actualizado', solicitud: actualizada });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// ─────────────────────────────────────────────
+// Técnico: llegó y no hay nadie. Queda la hora del aviso; pasada la espera
+// puede retirarse y recibe el cargo de visita (utils/cancelacion.js)
+// ─────────────────────────────────────────────
+const KM_EN_LA_PUERTA = 0.3;
+
+exports.clienteAusente = async (req, res, next) => {
+  try {
+    const solicitud = await getSolicitudTecnico(req.params.id, req.user.id);
+    if (solicitud.estado !== 'EN_CAMINO') {
+      throw new AppError(solicitud.estado === 'CONFIRMADO' ? 'Primero toca «Voy en camino»' : 'Estado inválido', 409);
+    }
+
+    // Se cobra al cliente: tiene que estar en el domicilio
+    const lat = Number(req.body?.lat), lng = Number(req.body?.lng);
+    if (!req.body?.lat || !req.body?.lng || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+      throw new AppError('Activa la ubicación: se usa para confirmar que estás en el domicilio', 422);
+    }
+    if (solicitud.latitud && solicitud.longitud) {
+      const km = calcularDistanciaKm(lat, lng, solicitud.latitud, solicitud.longitud);
+      if (km > KM_EN_LA_PUERTA) {
+        throw new AppError(`Tu ubicación está a ${km} km del domicilio. Avisa desde la puerta; si ya estás ahí, escribe a soporte.`, 422);
+      }
+    }
+
+    // El "where" evita que un doble toque reinicie la espera o avise dos veces
+    const avisado = await prisma.solicitud.updateMany({
+      where: { id: solicitud.id, estado: 'EN_CAMINO', clienteAusenteAt: null },
+      data: { clienteAusenteAt: new Date() },
+    });
+    if (avisado.count) {
+      await notificarUsuario(req.io, solicitud.usuarioId, {
+        tipo: 'cliente_ausente',
+        titulo: 'Tu técnico está en la puerta 🚪',
+        cuerpo: `No encuentra a nadie. Recíbelo: si no apareces en 15 minutos puede retirarse y se cobra el cargo de visita de $${CARGO_VISITA.toLocaleString('es-CL')}.`,
+        solicitudId: solicitud.id,
+      });
+    }
+
+    const actual = await prisma.solicitud.findUnique({ where: { id: solicitud.id }, include: { pagos: true, postulaciones: true } });
+    res.json({ retiroPorAusenciaDesde: retiroPorAusenciaDesde(actual) });
   } catch (err) {
     next(err);
   }
@@ -1411,7 +1458,7 @@ exports.cancelar = async (req, res, next) => {
     const r = evaluarCancelacion(solicitud, solicitud.pagos, rol);
     if (!r.permitido) throw new AppError(r.mensaje, r.status);
     // Queda anotado aunque la app mande el motivo genérico
-    const motivoFinal = r.noLlego ? 'El técnico no llegó' : motivo;
+    const motivoFinal = r.noLlego ? 'El técnico no llegó' : r.porAusencia ? 'El cliente no estaba en el domicilio' : motivo;
 
     // Solo una petición pasa de aquí (doble toque o dos teléfonos): evita devolver dos veces
     const tomada = await prisma.solicitud.updateMany({
@@ -1481,11 +1528,12 @@ exports.cancelar = async (req, res, next) => {
           : `El cliente canceló "${solicitud.trabajo}". Sin costo para ti.`,
         solicitudId: solicitud.id,
       });
-    } else if (esTecnico && r.porTarifa) {
+    } else if (esTecnico && (r.porTarifa || r.porAusencia)) {
+      // No se republica: o no hubo acuerdo de precio o no había nadie
       await notificarUsuario(req.io, solicitud.usuarioId, {
         tipo: 'trabajo_cancelado',
         titulo: 'El técnico se retiró',
-        cuerpo: `No se acordó la nueva tarifa. Se cobra el cargo de visita de ${pesos(r.cargoVisita)} y te devolvemos ${pesos(reembolsado)}.${avisoAceptar}${avisoPendiente}`,
+        cuerpo: `${r.porAusencia ? 'No había nadie en el domicilio.' : 'No se acordó la nueva tarifa.'} Se cobra el cargo de visita de ${pesos(r.cargoVisita)} y te devolvemos ${pesos(reembolsado)}.${avisoAceptar}${avisoPendiente}`,
         solicitudId: solicitud.id,
       });
     } else if (esTecnico) {
