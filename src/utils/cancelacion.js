@@ -1,8 +1,10 @@
 // Política de cancelación (aprobada por el usuario el 2026-12-07).
 // Función pura: dice qué pasa si "rol" cancela ahora, sin tocar la base.
 
-// Cargo de visita: para el técnico cuando cancela el cliente; para FixYa cuando
-// el técnico se retira porque no prosperó su ajuste de tarifa (2026-12-10)
+// Cargo de visita. Cuando cancela el cliente (o no está), al técnico le tocan estos
+// $5.000 y el cliente paga además la comisión de FixYa del pedido, para que no
+// convenga arreglarse por fuera (2026-12-12). Cuando el técnico se retira porque no
+// prosperó su ajuste de tarifa, son solo los $5.000 y quedan para FixYa (2026-12-10)
 const CARGO_VISITA = 5000;
 const GRACIA_CLIENTE_MS = 5 * 60 * 1000;           // desde que el técnico sale
 const GRACIA_TECNICO_MS = 10 * 60 * 1000;          // desde que entra el pago
@@ -76,6 +78,13 @@ const AVISO_A_LA_TARJETA = 'La devolución va a tu tarjeta; si Flow te envía un
 
 const pesos = (n) => '$' + Math.round(n).toLocaleString('es-CL');
 
+// Lo que se le retiene al cliente por la visita: los $5.000 del técnico más la
+// comisión que venía en su pago
+function cargoCliente(pagos) {
+  const inicial = (pagos || []).find(p => p.tipo === 'inicial' && p.estado === 'EN_ESCROW');
+  return CARGO_VISITA + Math.round(inicial?.comisionMonto || 0);
+}
+
 // Con el trabajo iniciado el técnico solo puede retirarse si el ajuste de tarifa
 // no prosperó por el cliente: lo rechazó, o no respondió a tiempo.
 function retiroPorTarifa(s, ahora) {
@@ -113,9 +122,12 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
   let cargo = 0;
   let tardia = false;
   let noLlego = false;
+  const visita = cargoCliente(pagos);
   if (total > 0) {
-    if (porTarifa || porAusencia) {
+    if (porTarifa) {
       cargo = CARGO_VISITA;
+    } else if (porAusencia) {
+      cargo = visita;
     } else if (rol === 'usuario') {
       // Pasada la hora de llegada, haya salido o no, no se cobra
       const limite = noLlegoDesde(solicitud, pagos);
@@ -125,10 +137,10 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
       } else if (solicitud.estado === 'EN_CAMINO') {
         const salio = solicitud.tecnicoEnCaminoAt;
         // Con el técnico esperando en la puerta ya no hay minutos de gracia
-        if (solicitud.clienteAusenteAt || (salio && ahora - new Date(salio) > GRACIA_CLIENTE_MS)) cargo = CARGO_VISITA;
+        if (solicitud.clienteAusenteAt || (salio && ahora - new Date(salio) > GRACIA_CLIENTE_MS)) cargo = visita;
       } else if (faltaAgenda !== null && faltaAgenda > 0 && faltaAgenda < ANTICIPO_AGENDADO_MS) {
         // Si la hora ya pasó y el técnico no ha salido, cancelar no cuesta
-        cargo = CARGO_VISITA;
+        cargo = visita;
       }
     } else if (solicitud.estado === 'EN_CAMINO') {
       tardia = true;
@@ -142,6 +154,8 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
   cargo = Math.min(cargo, total);
   const reembolso = total - cargo;
   const cargoParaTecnico = !porTarifa;
+  // De lo retenido, al técnico le tocan los $5.000; el resto es de FixYa
+  const cargoTecnico = cargoParaTecnico ? Math.min(CARGO_VISITA, cargo) : 0;
 
   // El mensaje del técnico nunca incluye lo que pagó el cliente
   let mensaje;
@@ -150,7 +164,7 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
       + (cargo ? ` El cargo de visita de ${pesos(cargo)} que paga el cliente es para FixYa.` : '');
   } else if (porAusencia) {
     mensaje = 'El cliente no apareció. Te retiras sin penalización'
-      + (cargo ? ` y se te reconoce el cargo de visita de ${pesos(cargo)}.` : '.');
+      + (cargoTecnico ? ` y se te reconoce el cargo de visita de ${pesos(cargoTecnico)}.` : '.');
   } else if (rol === 'usuario') {
     if (total === 0) mensaje = 'No se te cobra nada.';
     else if (noLlego) mensaje = `Tu técnico no ha llegado: no se te cobra nada y se te devuelven los ${pesos(reembolso)} completos.`;
@@ -173,10 +187,11 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
     }
   }
 
-  return { permitido: true, porTarifa, porAusencia, noLlego, total, cargoVisita: cargo, cargoParaTecnico, reembolso, tardia, mensaje };
+  // cargoVisita: lo que se le retiene al cliente; cargoTecnico: lo que recibe el técnico
+  return { permitido: true, porTarifa, porAusencia, noLlego, total, cargoVisita: cargo, cargoTecnico, reembolso, tardia, mensaje };
 }
 
 module.exports = {
-  evaluarCancelacion, horaLlegada, noLlegoDesde, retiroPorAusenciaDesde, anulable, CARGO_VISITA, GRACIA_CLIENTE_MS,
+  evaluarCancelacion, horaLlegada, noLlegoDesde, retiroPorAusenciaDesde, cargoCliente, anulable, CARGO_VISITA, GRACIA_CLIENTE_MS,
   GRACIA_TECNICO_MS, ANTICIPO_AGENDADO_MS, PLAZO_TARIFA_MS, PLAZO_AUSENTE_MS, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA,
 };

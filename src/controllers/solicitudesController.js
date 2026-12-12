@@ -10,7 +10,7 @@ const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
 const { crearTicketAjusteTarifa } = require('../services/ticketingProvider');
 const { avisarSoporteAjuste } = require('../services/ajustesService');
 const { tarjetaDe, devolver, prepararPagoAdicional, cobrarConTarjeta } = require('../services/cobrosService');
-const { evaluarCancelacion, horaLlegada, noLlegoDesde, retiroPorAusenciaDesde, CARGO_VISITA, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA } = require('../utils/cancelacion');
+const { evaluarCancelacion, horaLlegada, noLlegoDesde, retiroPorAusenciaDesde, cargoCliente, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA } = require('../utils/cancelacion');
 const { solicitudesVetadas, tecnicosQueCancelaron } = require('../utils/vetos');
 const { tecnicosOcupados } = require('../utils/ocupado');
 const { pagarAntesDe, ofertaVencida } = require('../utils/plazos');
@@ -307,6 +307,7 @@ exports.obtener = async (req, res, next) => {
     if (esCliente) solicitud.noLlegoDesde = noLlegoDesde(solicitud);
     if (esCliente || esTecnico) solicitud.retiroPorAusenciaDesde = retiroPorAusenciaDesde(solicitud);
     if (esCliente) solicitud.pagarAntesDe = pagarAntesDe(solicitud);
+    if (esCliente) solicitud.cargoVisitaCliente = cargoCliente(solicitud.pagos);
 
     // Simétrico: el cliente recibe el teléfono del técnico solo con el pago ya en escrow
     if (rol === 'usuario' && solicitud.tecnico && !solicitud.pagos.some(p => p.escrowAt)) {
@@ -467,16 +468,16 @@ exports.clienteAusente = async (req, res, next) => {
       where: { id: solicitud.id, estado: 'EN_CAMINO', clienteAusenteAt: null },
       data: { clienteAusenteAt: new Date() },
     });
+    const actual = await prisma.solicitud.findUnique({ where: { id: solicitud.id }, include: { pagos: true, postulaciones: true } });
     if (avisado.count) {
       await notificarUsuario(req.io, solicitud.usuarioId, {
         tipo: 'cliente_ausente',
         titulo: 'Tu técnico está en la puerta 🚪',
-        cuerpo: `No encuentra a nadie. Recíbelo: si no apareces en 15 minutos puede retirarse y se cobra el cargo de visita de $${CARGO_VISITA.toLocaleString('es-CL')}.`,
+        cuerpo: `No encuentra a nadie. Recíbelo: si no apareces en 15 minutos puede retirarse y se cobra el cargo de visita de $${cargoCliente(actual.pagos).toLocaleString('es-CL')}.`,
         solicitudId: solicitud.id,
       });
     }
 
-    const actual = await prisma.solicitud.findUnique({ where: { id: solicitud.id }, include: { pagos: true, postulaciones: true } });
     res.json({ retiroPorAusenciaDesde: retiroPorAusenciaDesde(actual) });
   } catch (err) {
     next(err);
@@ -1342,11 +1343,11 @@ exports.vistaCancelacion = async (req, res, next) => {
   try {
     const { solicitud, esCliente } = await solicitudParaCancelar(req);
     const r = evaluarCancelacion(solicitud, solicitud.pagos, req.user.rol);
-    const { permitido, status, mensaje, cargoVisita, reembolso, tardia } = r;
+    const { permitido, status, mensaje, cargoVisita, cargoTecnico, reembolso, tardia } = r;
     // El técnico nunca recibe lo que pagó el cliente
     res.json(esCliente
       ? { permitido, status, mensaje, cargoVisita, reembolso }
-      : { permitido, status, mensaje, cargoVisita, tardia });
+      : { permitido, status, mensaje, cargoVisita: cargoTecnico, tardia });
   } catch (err) { next(err); }
 };
 
@@ -1480,18 +1481,20 @@ exports.cancelar = async (req, res, next) => {
       throw e;
     }
 
-    // El cargo de visita sale de lo que pagó el cliente. Cuando cancela el cliente es
-    // íntegro para el técnico. Si es para FixYa (retiro por ajuste de tarifa) no se
-    // genera pago al técnico: la plata ya quedó retenida al devolver menos.
-    if (r.cargoVisita > 0 && r.cargoParaTecnico && solicitud.tecnicoId) {
+    // El cargo de visita sale de lo que pagó el cliente. Cuando cancela el cliente, el
+    // técnico recibe los $5.000 y el resto es la comisión de FixYa. Si es todo para FixYa
+    // (retiro por ajuste de tarifa) no se genera pago al técnico: la plata ya quedó
+    // retenida al devolver menos.
+    if (r.cargoTecnico > 0 && solicitud.tecnicoId) {
+      const comisionMonto = r.cargoVisita - r.cargoTecnico;
       await prisma.pago.create({
         data: {
           solicitudId: solicitud.id,
           tecnicoId: solicitud.tecnicoId,
           monto: r.cargoVisita,
-          comisionPct: 0,
-          comisionMonto: 0,
-          montoTecnico: r.cargoVisita,
+          comisionPct: comisionMonto ? solicitud.pagos.find(p => p.tipo === 'inicial')?.comisionPct || 0 : 0,
+          comisionMonto,
+          montoTecnico: r.cargoTecnico,
           metodo: 'flow',
           tipo: 'cargo_visita',
           estado: 'LIBERADO',
@@ -1522,8 +1525,8 @@ exports.cancelar = async (req, res, next) => {
       await notificarTecnico(req.io, solicitud.tecnicoId, {
         tipo: 'trabajo_cancelado',
         titulo: 'Trabajo cancelado',
-        cuerpo: r.cargoVisita
-          ? `El cliente canceló "${solicitud.trabajo}". Se te reconoce un cargo de visita de ${pesos(r.cargoVisita)}.`
+        cuerpo: r.cargoTecnico
+          ? `El cliente canceló "${solicitud.trabajo}". Se te reconoce un cargo de visita de ${pesos(r.cargoTecnico)}.`
           : r.noLlego ? `El cliente canceló "${solicitud.trabajo}" porque no llegaste a tiempo.`
           : `El cliente canceló "${solicitud.trabajo}". Sin costo para ti.`,
         solicitudId: solicitud.id,
@@ -1549,7 +1552,7 @@ exports.cancelar = async (req, res, next) => {
     }
 
     if (!esCliente) {
-      return res.json({ message: 'Trabajo cancelado', cargoVisita: r.cargoVisita });
+      return res.json({ message: 'Trabajo cancelado', cargoVisita: r.cargoTecnico });
     }
     const message = r.cargoVisita
       ? `Solicitud cancelada. Cargo de visita ${pesos(r.cargoVisita)}, devolución ${pesos(reembolsado)}.`
