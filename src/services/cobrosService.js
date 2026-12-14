@@ -219,7 +219,7 @@ async function revisarCobroPendiente(io, pago) {
   }
   const previo = pago.proveedorData?.cargo;
   if (previo) {
-    const estado = await consultarPorOrden(previo.commerceOrder);
+    const estado = await consultarPorOrden(previo.commerceOrder).catch(() => ({ ok: false }));
     if (!estado.ok) return 'sin-saber';
     if (Number(estado.data.status) === 2) {
       await registrarPagoConfirmado(io, pago, resultadoCargo(previo.commerceOrder, estado.data), null);

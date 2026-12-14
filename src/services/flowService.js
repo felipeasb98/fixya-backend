@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { AppError } = require('../utils/AppError');
 
 const FLOW_API_URL = process.env.FLOW_ENV === 'production'
   ? 'https://www.flow.cl/api'
@@ -19,6 +20,19 @@ function firmar(params, secretKey) {
   const keys = Object.keys(params).sort();
   const cadena = keys.map(k => `${k}${params[k]}`).join('');
   return crypto.createHmac('sha256', secretKey).update(cadena).digest('hex');
+}
+
+// Si Flow está caído responde una página en vez de JSON (o no responde): se avisa en
+// palabras claras, y una respuesta así nunca se toma como buena
+async function pedirFlow(url, opciones) {
+  let res;
+  try {
+    res = await fetch(url, opciones);
+    return { res, data: JSON.parse(await res.text()) };
+  } catch (e) {
+    console.error('[flow] sin respuesta válida', res?.status || '', e.message);
+    throw new AppError('Flow no está disponible en este momento, intenta en unos minutos.', 503);
+  }
 }
 
 // ── Crear pago en Flow ────────────────────────────────────────
@@ -42,13 +56,12 @@ async function crearPago({ commerceOrder, amount, subject, email, urlConfirmacio
   params.s = firmar(params, secretKey);
 
   const body = new URLSearchParams(params);
-  const res = await fetch(`${FLOW_API_URL}/payment/create`, {
+  const { data } = await pedirFlow(`${FLOW_API_URL}/payment/create`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: body.toString(),
   });
 
-  const data = await res.json();
   if (data.code && data.code !== 0) {
     throw new Error(data.message || 'Error al crear pago en Flow');
   }
@@ -67,8 +80,7 @@ async function confirmarPago(token) {
   params.s = firmar(params, secretKey);
 
   const url = `${FLOW_API_URL}/payment/getStatus?${new URLSearchParams(params)}`;
-  const res = await fetch(url);
-  const data = await res.json();
+  const { data } = await pedirFlow(url);
 
   return {
     ok:            data.status === 2,
@@ -108,13 +120,12 @@ async function reembolsar({ commerceTrxId, tokenPago, flowOrder, amount, receive
   params.s = firmar(params, secretKey);
 
   const body = new URLSearchParams(params);
-  const res = await fetch(`${FLOW_API_URL}/refund/create`, {
+  const { res, data } = await pedirFlow(`${FLOW_API_URL}/refund/create`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: body.toString(),
   });
 
-  const data = await res.json();
   return { ok: res.ok && !data.code, data };
 }
 
@@ -125,8 +136,7 @@ async function consultarReembolso(token) {
   const params = { apiKey, token };
   params.s = firmar(params, secretKey);
 
-  const res = await fetch(`${FLOW_API_URL}/refund/getStatus?${new URLSearchParams(params)}`);
-  const data = await res.json();
+  const { res, data } = await pedirFlow(`${FLOW_API_URL}/refund/getStatus?${new URLSearchParams(params)}`);
   return { ok: res.ok && !data.code, data };
 }
 
@@ -139,7 +149,7 @@ async function llamarFlow(metodo, ruta, datos) {
   params.s = firmar(params, secretKey);
 
   const query = new URLSearchParams(params).toString();
-  const res = await fetch(
+  const { res, data } = await pedirFlow(
     metodo === 'GET' ? `${FLOW_API_URL}${ruta}?${query}` : `${FLOW_API_URL}${ruta}`,
     metodo === 'GET' ? undefined : {
       method: 'POST',
@@ -147,7 +157,6 @@ async function llamarFlow(metodo, ruta, datos) {
       body: query,
     }
   );
-  const data = await res.json().catch(() => ({}));
   return { ok: res.ok && !data.code, data };
 }
 
