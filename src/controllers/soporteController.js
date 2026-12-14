@@ -5,6 +5,7 @@ const { validationResult } = require('express-validator');
 const { generateTokens } = require('../utils/jwt');
 const { AppError } = require('../utils/AppError');
 const { descifrar } = require('../utils/cifrado');
+const { TIPOS_PRIVADOS } = require('../utils/documentos');
 const { tipoCancelacion, posibleArreglo, resumenPorTecnico } = require('../utils/cancelacion');
 const { VIGENTE_DESDE, esFalla } = require('../utils/sanciones');
 const { decidirSancion } = require('../services/sancionesService');
@@ -418,10 +419,36 @@ exports.listarTecnicos = async (_req, res, next) => {
         rubros: { include: { rubro: { select: { nombre: true, emoji: true } } } },
       },
     });
+    // Solo los identificadores: cada archivo se pide aparte al abrirlo
+    const cedulas = await prisma.foto.findMany({
+      where: { tipo: 'cedula', subidoPorId: { in: tecnicos.map(t => t.id) } },
+      select: { id: true, subidoPorId: true },
+    });
     // El número de cuenta nunca sale en la lista: solo si tiene cuenta registrada
     res.json({
-      tecnicos: tecnicos.map(({ numeroCuenta, ...t }) => ({ ...t, cuentaRegistrada: !!numeroCuenta })),
+      tecnicos: tecnicos.map(({ numeroCuenta, ...t }) => ({
+        ...t, cuentaRegistrada: !!numeroCuenta,
+        cedula: cedulas.filter(c => c.subidoPorId === t.id).map(c => c.id),
+      })),
     });
+  } catch (err) { next(err); }
+};
+
+// Cédula o certificado SEC subido en el registro (queda registro de quién lo abrió)
+exports.verDocumento = async (req, res, next) => {
+  try {
+    const doc = /^[a-f0-9]{48}$/.test(req.params.id)
+      ? await prisma.foto.findUnique({ where: { id: req.params.id } }) : null;
+    if (!doc || !TIPOS_PRIVADOS.includes(doc.tipo)) throw new AppError('Documento no encontrado', 404);
+    console.log(`[AUDIT] soporte ${req.user.id} abrió un documento (${doc.tipo}) del técnico ${doc.subidoPorId}`);
+    res.set({
+      'Content-Type': doc.mime,
+      'Cache-Control': 'private, no-store',
+      'Cross-Origin-Resource-Policy': 'cross-origin',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Disposition': 'inline',
+    });
+    res.send(Buffer.from(doc.datos));
   } catch (err) { next(err); }
 };
 

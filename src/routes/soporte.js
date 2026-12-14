@@ -71,6 +71,7 @@ router.patch('/sanciones/:tecnicoId', soloAdmin, [
 router.get('/solicitudes', soporteController.listarSolicitudes);
 router.get('/solicitudes/:id', soporteController.obtenerSolicitud);
 
+router.get('/documentos/:id', soporteController.verDocumento);
 router.get('/tecnicos', soporteController.listarTecnicos);
 router.get('/tecnicos/:id/cuenta', soloAdmin, soporteController.verCuentaTecnico);
 router.patch('/tecnicos/:id/aprobar', soloAdmin, soporteController.aprobarTecnico);

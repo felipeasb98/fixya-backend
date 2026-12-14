@@ -9,7 +9,7 @@ const { soloRol } = require('../middlewares/soloRol');
 const { AppError } = require('../utils/AppError');
 const { cifrar, descifrar, estaCifrado } = require('../utils/cifrado');
 const { normalizarTelefono, esUrlFotoPropia } = require('../utils/helpers');
-const { estadoSec } = require('../utils/sec');
+const { estadoSec, fechaVencimientoSec } = require('../utils/sec');
 const { estadoSancion } = require('../utils/sanciones');
 const { BANCOS, TIPOS_CUENTA, soloDigitos } = require('../utils/cuentas');
 
@@ -73,11 +73,8 @@ router.post('/sec', authenticate, soloRol('tecnico'), [
     const errors = validationResult(req);
     if (!errors.isEmpty()) return res.status(422).json({ error: errors.array()[0].msg, errors: errors.array() });
 
-    // El certificado debe estar vigente hoy y no pasarse de 10 años
-    const venc = new Date(req.body.vencimiento + 'T23:59:59');
     const ahora = new Date();
-    if (isNaN(venc) || venc <= ahora) throw new AppError('Ese certificado ya está vencido. Sube uno vigente.', 422);
-    if (venc.getTime() - ahora.getTime() > 10 * 365 * 24 * 3600 * 1000) throw new AppError('La fecha de vencimiento no es válida', 422);
+    const venc = fechaVencimientoSec(req.body.vencimiento, ahora);
 
     const actual = await prisma.tecnico.findUnique({ where: { id: req.user.id }, select: { secEstado: true, secVerificado: true, secVencimiento: true } });
     if (actual && actual.secEstado === 'pendiente') throw new AppError('Ya tienes un certificado en revisión', 409);

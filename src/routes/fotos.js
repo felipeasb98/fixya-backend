@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../lib/prisma');
+const { TIPOS_PRIVADOS } = require('../utils/documentos');
 
 // GET /api/fotos/:id — sirve una foto guardada en Postgres.
 // Es pública a propósito: un <img src> no puede mandar el token de sesión.
@@ -12,9 +13,10 @@ router.get('/:id', async (req, res, next) => {
 
     const foto = await prisma.foto.findUnique({
       where: { id: req.params.id },
-      select: { mime: true, datos: true },
+      select: { mime: true, datos: true, tipo: true },
     });
-    if (!foto) return res.status(404).end();
+    // La cédula y el certificado del registro solo salen por la ruta de soporte
+    if (!foto || TIPOS_PRIVADOS.includes(foto.tipo)) return res.status(404).end();
 
     res.set({
       'Content-Type': foto.mime,

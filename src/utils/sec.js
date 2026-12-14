@@ -1,4 +1,15 @@
 // Certificación SEC de los técnicos: trabajos que la exigen y si está vigente.
+const { AppError } = require('./AppError');
+const { esDocumentoPrivado } = require('./documentos');
+
+// Fecha de vencimiento que declara el técnico (AAAA-MM-DD): vigente hoy y a lo más 10 años
+function fechaVencimientoSec(valor, ahora = new Date()) {
+  const venc = new Date(valor + 'T23:59:59');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(valor || '') || isNaN(venc)) throw new AppError('Indica hasta cuándo es válido tu certificado SEC', 422);
+  if (venc <= ahora) throw new AppError('Ese certificado ya está vencido. Sube uno vigente.', 422);
+  if (venc.getTime() - ahora.getTime() > 10 * 365 * 24 * 3600 * 1000) throw new AppError('La fecha de vencimiento no es válida', 422);
+  return venc;
+}
 
 // Trabajos que solo pueden tomar técnicos con certificación SEC vigente
 const TRABAJOS_SEC = [
@@ -25,10 +36,11 @@ function estadoSec(t, ahora = new Date()) {
     estado,
     vencimiento: t.secVencimiento || null,
     numero: t.secNumero || null,
-    docUrl: t.secDocUrl || null,
+    // El subido en el registro solo lo abre soporte
+    docUrl: esDocumentoPrivado(t.secDocUrl) ? null : t.secDocUrl || null,
     motivo: t.secMotivoRechazo || null,
     revisadoAt: t.secRevisadoAt || null,
   };
 }
 
-module.exports = { TRABAJOS_SEC, secVigente, estadoSec };
+module.exports = { TRABAJOS_SEC, secVigente, estadoSec, fechaVencimientoSec };

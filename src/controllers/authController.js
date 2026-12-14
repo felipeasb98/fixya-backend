@@ -7,6 +7,8 @@ const { generateTokens, verifyRefreshToken } = require('../utils/jwt');
 const { validarRut } = require('../utils/rut');
 const { AppError } = require('../utils/AppError');
 const { cifrar } = require('../utils/cifrado');
+const { leerDocumento, nuevoDocumento, urlDocumento } = require('../utils/documentos');
+const { fechaVencimientoSec } = require('../utils/sec');
 const { normalizarTelefono } = require('../utils/helpers');
 const { enviarEmailResetPassword } = require('../services/emailService');
 
@@ -73,16 +75,37 @@ exports.registroTecnico = async (req, res, next) => {
     const rubrosDB = await prisma.rubro.findMany({ where: { nombre: { in: rubros }, activo: true } });
     if (rubrosDB.length !== rubros.length) throw new AppError('Uno o mas rubros no son validos', 422);
 
+    // Cédula (uno o dos archivos) obligatoria; certificado SEC opcional, con su vencimiento
+    const { cedulaDocs, secDoc, secVencimiento } = req.body;
+    if (!Array.isArray(cedulaDocs) || !cedulaDocs.length || cedulaDocs.length > 2) {
+      throw new AppError('Sube la foto de tu cédula de identidad', 422);
+    }
+    const id = crypto.randomUUID();
+    const documentos = cedulaDocs.map(d => nuevoDocumento(leerDocumento(d, 'tu cédula'), 'cedula', id));
+    let sec = {};
+    if (secDoc) {
+      const doc = nuevoDocumento(leerDocumento(secDoc, 'tu certificado SEC'), 'sec_registro', id);
+      documentos.push(doc);
+      sec = {
+        secDocUrl: urlDocumento(doc.id), secVencimiento: fechaVencimientoSec(secVencimiento),
+        secCertificado: true, secEstado: 'pendiente',
+      };
+    }
+
     const passwordHash = await bcrypt.hash(password, 12);
-    const tecnico = await prisma.tecnico.create({
-      data: {
-        nombre, email, telefono: normalizarTelefono(telefono) || telefono, passwordHash, rut,
-        banco, tipoCuenta, numeroCuenta: cifrar(numeroCuenta), emailBanco, descripcion,
-        activo: false,
-        rubros: { create: rubrosDB.map(r => ({ rubroId: r.id })) },
-      },
-      select: { id: true, nombre: true, email: true, activo: true, createdAt: true },
-    });
+    // Juntos: no queda una cuenta sin sus documentos ni documentos sin cuenta
+    const [tecnico] = await prisma.$transaction([
+      prisma.tecnico.create({
+        data: {
+          id, nombre, email, telefono: normalizarTelefono(telefono) || telefono, passwordHash, rut,
+          banco, tipoCuenta, numeroCuenta: cifrar(numeroCuenta), emailBanco, descripcion,
+          activo: false, ...sec,
+          rubros: { create: rubrosDB.map(r => ({ rubroId: r.id })) },
+        },
+        select: { id: true, nombre: true, email: true, activo: true, createdAt: true },
+      }),
+      prisma.foto.createMany({ data: documentos }),
+    ]);
 
     res.status(201).json({ message: 'Solicitud enviada. FixYa verificara tus datos en 24-48 horas.', tecnico });
   } catch (err) { next(err); }
