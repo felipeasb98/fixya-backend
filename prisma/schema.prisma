@@ -263,6 +263,23 @@ model Cancelacion {
   @@map("cancelaciones")
 }
 
+// Consecuencias de las fallas de un técnico y lo que decidió soporte
+model Sancion {
+  id            String    @id @default(uuid())
+  tecnicoId     String
+  tipo          String    // 'aviso' | 'suspension' | 'revision'
+  motivo        String    // por qué se generó
+  hasta         DateTime? // suspensión: hasta cuándo no puede postular
+  cancelacionId String?
+  resueltaAt    DateTime? // revisión decidida, o suspensión levantada
+  decision      String?   // lo que decidió soporte
+  decididoPor   String?   // nulo = automática
+  createdAt     DateTime  @default(now())
+
+  @@index([tecnicoId])
+  @@map("sanciones")
+}
+
 enum EstadoPago {
   PENDIENTE
   EN_ESCROW

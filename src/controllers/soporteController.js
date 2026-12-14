@@ -6,6 +6,8 @@ const { generateTokens } = require('../utils/jwt');
 const { AppError } = require('../utils/AppError');
 const { descifrar } = require('../utils/cifrado');
 const { tipoCancelacion, posibleArreglo, resumenPorTecnico } = require('../utils/cancelacion');
+const { VIGENTE_DESDE, esFalla } = require('../utils/sanciones');
+const { decidirSancion } = require('../services/sancionesService');
 const { notificarTecnico } = require('../services/notificacionService');
 const { aplicarDecisionTarifa, aplicarResolucionDisputa } = require('./solicitudesController');
 
@@ -275,9 +277,10 @@ exports.resolverDisputa = async (req, res, next) => {
 exports.listarCancelaciones = async (req, res, next) => {
   try {
     const hace30Dias = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    const [filas, recientes] = await Promise.all([
+    const [filas, recientes, sanciones] = await Promise.all([
       prisma.cancelacion.findMany({ orderBy: { createdAt: 'desc' }, take: 200 }),
       prisma.cancelacion.findMany({ where: { createdAt: { gte: hace30Dias }, tecnicoId: { not: null } } }),
+      prisma.sancion.findMany({ orderBy: { createdAt: 'desc' }, take: 500 }),
     ]);
     const ids = (campo) => [...new Set([...filas, ...recientes].map(f => f[campo]).filter(Boolean))];
     const [solicitudes, tecnicos] = await Promise.all([
@@ -285,10 +288,41 @@ exports.listarCancelaciones = async (req, res, next) => {
         where: { id: { in: ids('solicitudId') } },
         select: { id: true, codigo: true, trabajo: true, usuario: { select: { nombre: true } } },
       }),
-      prisma.tecnico.findMany({ where: { id: { in: ids('tecnicoId') } }, select: { id: true, nombre: true } }),
+      prisma.tecnico.findMany({
+        where: { id: { in: [...ids('tecnicoId'), ...sanciones.map(s => s.tecnicoId)] } },
+        select: { id: true, nombre: true },
+      }),
     ]);
     const solicitud = new Map(solicitudes.map(s => [s.id, s]));
     const nombre = new Map(tecnicos.map(t => [t.id, t.nombre]));
+
+    // Por técnico: fallas en 30 días, suspensión vigente y revisión pendiente
+    const ahora = new Date();
+    const vigente = (s) => s.tipo === 'suspension' && !s.resueltaAt && s.hasta > ahora;
+    const pendiente = (s) => s.tipo === 'revision' && !s.resueltaAt;
+    const resumen = resumenPorTecnico(recientes);
+    // Quien tiene algo abierto aparece aunque sus fallas ya sean antiguas
+    for (const s of sanciones) {
+      if ((vigente(s) || pendiente(s)) && !resumen.some(r => r.tecnicoId === s.tecnicoId)) {
+        resumen.push({ tecnicoId: s.tecnicoId, noPudoIr: 0, noLlego: 0, enPuerta: 0, tardias: 0, seguido: false });
+      }
+    }
+    const conSanciones = resumen.map(r => {
+      const suyas = sanciones.filter(s => s.tecnicoId === r.tecnicoId);
+      const hasta = suyas.filter(vigente).map(s => s.hasta).sort((a, b) => b - a)[0] || null;
+      const revision = suyas.find(pendiente);
+      return {
+        ...r,
+        nombre: nombre.get(r.tecnicoId),
+        fallas: recientes.filter(c => c.tecnicoId === r.tecnicoId && c.createdAt >= VIGENTE_DESDE && esFalla(c)).length,
+        suspendidoHasta: hasta,
+        revision: revision ? { motivo: revision.motivo, createdAt: revision.createdAt } : null,
+        historial: suyas.slice(0, 10),
+      };
+    });
+    // Primero lo que espera una decisión
+    conSanciones.sort((a, b) => !!b.revision - !!a.revision);
+
     res.json({
       cancelaciones: filas.map(f => ({
         ...f,
@@ -299,8 +333,25 @@ exports.listarCancelaciones = async (req, res, next) => {
         cliente: solicitud.get(f.solicitudId)?.usuario?.nombre,
         tecnico: nombre.get(f.tecnicoId),
       })),
-      tecnicos: resumenPorTecnico(recientes).map(r => ({ ...r, nombre: nombre.get(r.tecnicoId) })),
+      tecnicos: conSanciones,
     });
+  } catch (err) { next(err); }
+};
+
+// Lo que decide una persona sobre un técnico en revisión o suspendido
+exports.decidirSancion = async (req, res, next) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return res.status(422).json({ errors: errors.array() });
+
+    await decidirSancion(req.io, {
+      tecnicoId: req.params.tecnicoId,
+      accion: req.body.accion,
+      dias: Number(req.body.dias),
+      nota: req.body.nota,
+      agente: req.user.nombre || 'Soporte FixYa',
+    });
+    res.json({ message: 'Decisión registrada' });
   } catch (err) { next(err); }
 };
 
@@ -550,6 +601,7 @@ exports.dashboard = async (req, res, next) => {
     const [
       solicitudesActivas, tecnicosActivos, usuariosTotal,
       tarifasPendientes, disputasPendientes, pagosEnEscrow, mensajesPendientes, secPendientes,
+      revisionesPendientes,
     ] = await Promise.all([
       prisma.solicitud.count({ where: { estado: { notIn: ['COMPLETADO', 'CANCELADO'] } } }),
       prisma.tecnico.count({ where: { activo: true } }),
@@ -560,8 +612,9 @@ exports.dashboard = async (req, res, next) => {
       // Consultas esperando respuesta (un agente solo cuenta las asignadas a él)
       prisma.ticketSoporte.count({ where: { estado: 'abierto', ...(req.user.esAdmin ? {} : { asignadoAId: req.user.id }) } }),
       prisma.tecnico.count({ where: { secEstado: 'pendiente' } }),
+      prisma.sancion.count({ where: { tipo: 'revision', resueltaAt: null } }),
     ]);
 
-    res.json({ solicitudesActivas, tecnicosActivos, usuariosTotal, tarifasPendientes, disputasPendientes, pagosEnEscrow, mensajesPendientes, secPendientes });
+    res.json({ solicitudesActivas, tecnicosActivos, usuariosTotal, tarifasPendientes, disputasPendientes, pagosEnEscrow, mensajesPendientes, secPendientes, revisionesPendientes });
   } catch (err) { next(err); }
 };

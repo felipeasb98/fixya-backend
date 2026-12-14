@@ -13,6 +13,8 @@ const { tarjetaDe, devolver, prepararPagoAdicional, cobrarConTarjeta } = require
 const { evaluarCancelacion, horaLlegada, noLlegoDesde, retiroPorAusenciaDesde, cargoCliente, KM_EN_LA_PUERTA, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA } = require('../utils/cancelacion');
 const { solicitudesVetadas, tecnicosQueCancelaron } = require('../utils/vetos');
 const { tecnicosOcupados } = require('../utils/ocupado');
+const { tecnicosSuspendidos, fallasVigentes, consecuenciaTexto } = require('../utils/sanciones');
+const { aplicarEscala } = require('../services/sancionesService');
 const { pagarAntesDe, ofertaVencida } = require('../utils/plazos');
 
 
@@ -120,6 +122,10 @@ exports.disponibles = async (req, res, next) => {
       include: { rubros: true },
     });
     if (!tecnico) throw new AppError('Técnico no encontrado', 404);
+
+    // Suspendido no puede postular: no se le ofrecen trabajos
+    const suspendidoHasta = (await tecnicosSuspendidos([req.user.id])).get(req.user.id);
+    if (suspendidoHasta) return res.json({ solicitudes: [], suspendidoHasta });
 
     const rubroIds = tecnico.rubros.map(r => r.rubroId);
     const { lat, lng, radio = 15 } = req.query; // radio en km
@@ -367,6 +373,9 @@ exports.elegirTecnico = async (req, res, next) => {
     // Pudo tomar otro trabajo inmediato después de postular a este
     if (!solicitud.agendado && (await tecnicosOcupados([tecnicoId])).has(tecnicoId)) {
       throw new AppError('Ese técnico acaba de tomar otro trabajo. Elige a otro.', 409);
+    }
+    if ((await tecnicosSuspendidos([tecnicoId])).has(tecnicoId)) {
+      throw new AppError('Ese técnico ya no está disponible. Elige a otro.', 409);
     }
 
     // Actualizar solicitud
@@ -1342,11 +1351,18 @@ exports.vistaCancelacion = async (req, res, next) => {
   try {
     const { solicitud, esCliente } = await solicitudParaCancelar(req);
     const r = evaluarCancelacion(solicitud, solicitud.pagos, req.user.rol);
-    const { permitido, status, mensaje, cargoVisita, cargoTecnico, reembolso, tardia } = r;
+    const { permitido, status, cargoVisita, cargoTecnico, reembolso, tardia } = r;
+    let { mensaje } = r;
+    const pideMotivo = !r.porTarifa && !r.porAusencia;
+    // Antes de confirmar, el técnico sabe qué le pasará si esta cancelación cuenta como falla
+    if (!esCliente && permitido && tardia && pideMotivo) {
+      const n = await fallasVigentes(req.user.id) + 1;
+      mensaje += ` Será tu ${n}ª falla en 30 días: ${consecuenciaTexto(n)}.`;
+    }
     // El técnico nunca recibe lo que pagó el cliente
     res.json(esCliente
       ? { permitido, status, mensaje, cargoVisita, reembolso }
-      : { permitido, status, mensaje, cargoVisita: cargoTecnico, tardia, pideMotivo: !r.porTarifa && !r.porAusencia });
+      : { permitido, status, mensaje, cargoVisita: cargoTecnico, tardia, pideMotivo });
   } catch (err) { next(err); }
 };
 
@@ -1532,7 +1548,7 @@ exports.cancelar = async (req, res, next) => {
       });
     }
 
-    await prisma.cancelacion.create({
+    const registro = await prisma.cancelacion.create({
       data: {
         solicitudId: solicitud.id,
         canceladoPor: rol,
@@ -1547,6 +1563,8 @@ exports.cancelar = async (req, res, next) => {
         ...distancia,
       },
     });
+    // Sanciones al técnico: si algo falla aquí, la cancelación queda igual
+    await aplicarEscala(req.io, registro).catch(e => console.error('[sanciones]', solicitud.codigo, e.message));
 
     const pesos = (n) => '$' + Math.round(n).toLocaleString('es-CL');
     const avisoPendiente = pendiente ? ' Parte de la devolución quedó pendiente: soporte la revisará.' : '';

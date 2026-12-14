@@ -61,6 +61,12 @@ router.patch('/sec/:id/decidir', [
 ], soporteController.decidirSec);
 
 router.get('/cancelaciones', soporteController.listarCancelaciones);
+// Sanciones a técnicos: decide un administrador y queda el motivo
+router.patch('/sanciones/:tecnicoId', soloAdmin, [
+  body('accion').isIn(['suspender', 'sin_sancion', 'levantar']).withMessage('Acción inválida'),
+  body('dias').if(body('accion').equals('suspender')).isIn(['2', '7', '30']).withMessage('Elige 2, 7 o 30 días'),
+  body('nota').trim().isLength({ min: 5, max: 300 }).withMessage('Escribe el motivo (mínimo 5 letras)'),
+], soporteController.decidirSancion);
 
 router.get('/solicitudes', soporteController.listarSolicitudes);
 router.get('/solicitudes/:id', soporteController.obtenerSolicitud);

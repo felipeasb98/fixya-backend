@@ -10,6 +10,7 @@ const {
 const { direccionAproximada, coordAproximada } = require('../utils/direccion');
 const { desglosarPagoCliente } = require('../utils/helpers');
 const { tecnicosOcupados } = require('../utils/ocupado');
+const { tecnicosSuspendidos } = require('../utils/sanciones');
 
 
 
@@ -29,6 +30,10 @@ async function notificarTecnicos(io, solicitud, { excluirIds = [] } = {}) {
     },
     select: { id: true, fcmToken: true, latitud: true, longitud: true, comisionPct: true },
   });
+
+  // A un técnico suspendido no se le avisan trabajos nuevos
+  const suspendidos = await tecnicosSuspendidos(tecnicos.map(t => t.id));
+  tecnicos = tecnicos.filter(t => !suspendidos.has(t.id));
 
   // Un pedido inmediato no se le avisa a quien ya tiene otro inmediato
   if (!solicitud.agendado) {

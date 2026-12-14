@@ -11,6 +11,7 @@ const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
 const { notificarUsuario } = require('../services/notificacionService');
 const { solicitudesVetadas } = require('../utils/vetos');
 const { tecnicosOcupados, MSJ_OCUPADO } = require('../utils/ocupado');
+const { tecnicosSuspendidos, mensajeSuspendido } = require('../utils/sanciones');
 const { ofertaVencida } = require('../utils/plazos');
 const { direccionAproximada } = require('../utils/direccion');
 const { emitirAUsuario } = require('../services/socketService');
@@ -41,6 +42,9 @@ router.post('/', authenticate, soloRol('tecnico'), [
     if ((await solicitudesVetadas(tecnicoId)).includes(solicitudId)) {
       throw new AppError('Cancelaste este trabajo, así que no puedes volver a postular', 409);
     }
+
+    const suspendidoHasta = (await tecnicosSuspendidos([tecnicoId])).get(tecnicoId);
+    if (suspendidoHasta) throw new AppError(mensajeSuspendido(suspendidoHasta), 409);
 
     const tieneRubro = await prisma.tecnicoRubro.findFirst({
       where: { tecnicoId, rubroId: solicitud.rubroId },
@@ -135,8 +139,12 @@ router.get('/solicitud/:solicitudId', authenticate, soloRol('usuario'), async (r
       ? await tecnicosOcupados(postulaciones.map(p => p.tecnicoId))
       : new Set();
 
+    // Ni a quien está suspendido
+    const suspendidos = eligiendo ? await tecnicosSuspendidos(postulaciones.map(p => p.tecnicoId)) : new Map();
+
     // Tampoco se ofrece la que ya venció (pasó la hora a la que dijo que llegaba)
-    const vigente = (p) => !ocupados.has(p.tecnicoId) && !(eligiendo && ofertaVencida(p, solicitud.agendado));
+    const vigente = (p) => !ocupados.has(p.tecnicoId) && !suspendidos.has(p.tecnicoId)
+      && !(eligiendo && ofertaVencida(p, solicitud.agendado));
 
     // La insignia SEC solo si está vigente (no vencida)
     res.json({
@@ -166,9 +174,12 @@ router.get('/mias', authenticate, soloRol('tecnico'), async (req, res, next) => 
     });
     // Con otro inmediato asignado, el cliente no ve sus ofertas a pedidos inmediatos
     const ocupado = (await tecnicosOcupados([req.user.id])).has(req.user.id);
+    // Suspendido, no ve ninguna
+    const suspendido = (await tecnicosSuspendidos([req.user.id])).has(req.user.id);
 
     res.json({
       postulaciones: postulaciones.map(({ solicitud: s, llegadaAt }) => ({
+        suspendido,
         solicitudId:   s.id,
         trabajo:       s.trabajo,
         urgencia:      s.urgencia,

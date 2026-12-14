@@ -10,6 +10,7 @@ const { AppError } = require('../utils/AppError');
 const { cifrar, descifrar, estaCifrado } = require('../utils/cifrado');
 const { normalizarTelefono, esUrlFotoPropia } = require('../utils/helpers');
 const { estadoSec } = require('../utils/sec');
+const { estadoSancion } = require('../utils/sanciones');
 const { BANCOS, TIPOS_CUENTA, soloDigitos } = require('../utils/cuentas');
 
 // Cuenta bancaria para la app: nunca el número completo, solo los últimos 4
@@ -19,6 +20,13 @@ function cuentaParaApp({ banco, tipoCuenta, numeroCuenta, emailBanco }) {
   try { ultimos4 = descifrar(numeroCuenta).slice(-4); } catch { /* clave distinta: no mostrar */ }
   return { banco, tipoCuenta, ultimos4, emailBanco };
 }
+
+// GET /api/tecnicos/sancion — Fallas y suspensión vigentes (se muestran en su inicio)
+router.get('/sancion', authenticate, soloRol('tecnico'), async (req, res, next) => {
+  try {
+    res.json(await estadoSancion(req.user.id));
+  } catch (err) { next(err); }
+});
 
 // GET /api/tecnicos/perfil — Perfil propio del técnico
 router.get('/perfil', authenticate, soloRol('tecnico'), async (req, res, next) => {
