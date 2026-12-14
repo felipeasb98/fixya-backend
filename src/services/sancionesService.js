@@ -3,7 +3,7 @@ const prisma = require('../lib/prisma');
 const { notificarTecnico } = require('./notificacionService');
 const { AppError } = require('../utils/AppError');
 const { posibleArreglo } = require('../utils/cancelacion');
-const { SUSPENSION_MS, esFalla, fallasVigentes, mensajeSuspendido } = require('../utils/sanciones');
+const { SUSPENSIONES, esFalla, fallasVigentes, mensajeSuspendido } = require('../utils/sanciones');
 
 const avisar = (io, tecnicoId, titulo, cuerpo, solicitudId = '') =>
   notificarTecnico(io, tecnicoId, { tipo: 'sancion', titulo, cuerpo, solicitudId });
@@ -25,15 +25,13 @@ async function aplicarEscala(io, cancelacion) {
   if (posibleArreglo(cancelacion)) await pedirRevision(tecnicoId, 'Cancelación con el técnico en la puerta', cancelacionId);
   if (!esFalla(cancelacion)) return;
 
-  const n = await fallasVigentes(tecnicoId);
-  if (n <= 1) {
-    await prisma.sancion.create({ data: { tecnicoId, tipo: 'aviso', motivo: '1ª falla en 30 días', cancelacionId } });
-    await avisar(io, tecnicoId, 'Aviso por una falla',
-      'Quedó registrada una cancelación tardía o una llegada incumplida. Con otra en 30 días no podrás postular por 48 horas.', solicitudId);
-  } else if (n === 2) {
-    const hasta = new Date(Date.now() + SUSPENSION_MS);
-    await prisma.sancion.create({ data: { tecnicoId, tipo: 'suspension', motivo: '2ª falla en 30 días', hasta, cancelacionId } });
-    await avisar(io, tecnicoId, 'Suspensión de 48 horas', `Es tu 2ª falla en 30 días. ${mensajeSuspendido(hasta)}`, solicitudId);
+  const n = Math.max(1, await fallasVigentes(tecnicoId));
+  const suspension = SUSPENSIONES[n - 1];
+  if (suspension) {
+    const hasta = new Date(Date.now() + suspension.ms);
+    await prisma.sancion.create({ data: { tecnicoId, tipo: 'suspension', motivo: `${n}ª falla en 30 días`, hasta, cancelacionId } });
+    await avisar(io, tecnicoId, `Suspensión de ${suspension.texto}`,
+      `Es tu ${n}ª falla en 30 días (cancelación tardía o llegada incumplida). ${mensajeSuspendido(hasta)}`, solicitudId);
   } else {
     await pedirRevision(tecnicoId, `${n} fallas en 30 días`, cancelacionId);
     await avisar(io, tecnicoId, 'Tu cuenta pasa a revisión',
