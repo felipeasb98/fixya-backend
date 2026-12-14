@@ -5,6 +5,7 @@ const { validationResult } = require('express-validator');
 const { generateTokens } = require('../utils/jwt');
 const { AppError } = require('../utils/AppError');
 const { descifrar } = require('../utils/cifrado');
+const { tipoCancelacion, posibleArreglo, resumenPorTecnico } = require('../utils/cancelacion');
 const { notificarTecnico } = require('../services/notificacionService');
 const { aplicarDecisionTarifa, aplicarResolucionDisputa } = require('./solicitudesController');
 
@@ -265,6 +266,41 @@ exports.resolverDisputa = async (req, res, next) => {
       { id: req.user.id, nombre: req.user.nombre },
     );
     res.json(resultado);
+  } catch (err) { next(err); }
+};
+
+// ─────────────────────────────────────────────
+// Cancelaciones, con las señales de que cliente y técnico pudieron arreglarse por fuera
+// ─────────────────────────────────────────────
+exports.listarCancelaciones = async (req, res, next) => {
+  try {
+    const hace30Dias = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const [filas, recientes] = await Promise.all([
+      prisma.cancelacion.findMany({ orderBy: { createdAt: 'desc' }, take: 200 }),
+      prisma.cancelacion.findMany({ where: { createdAt: { gte: hace30Dias }, tecnicoId: { not: null } } }),
+    ]);
+    const ids = (campo) => [...new Set([...filas, ...recientes].map(f => f[campo]).filter(Boolean))];
+    const [solicitudes, tecnicos] = await Promise.all([
+      prisma.solicitud.findMany({
+        where: { id: { in: ids('solicitudId') } },
+        select: { id: true, codigo: true, trabajo: true, usuario: { select: { nombre: true } } },
+      }),
+      prisma.tecnico.findMany({ where: { id: { in: ids('tecnicoId') } }, select: { id: true, nombre: true } }),
+    ]);
+    const solicitud = new Map(solicitudes.map(s => [s.id, s]));
+    const nombre = new Map(tecnicos.map(t => [t.id, t.nombre]));
+    res.json({
+      cancelaciones: filas.map(f => ({
+        ...f,
+        tipo: tipoCancelacion(f),
+        posibleArreglo: posibleArreglo(f),
+        codigo: solicitud.get(f.solicitudId)?.codigo,
+        trabajo: solicitud.get(f.solicitudId)?.trabajo,
+        cliente: solicitud.get(f.solicitudId)?.usuario?.nombre,
+        tecnico: nombre.get(f.tecnicoId),
+      })),
+      tecnicos: resumenPorTecnico(recientes).map(r => ({ ...r, nombre: nombre.get(r.tecnicoId) })),
+    });
   } catch (err) { next(err); }
 };
 

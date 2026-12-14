@@ -191,7 +191,50 @@ function evaluarCancelacion(solicitud, pagos, rol, ahora = new Date()) {
   return { permitido: true, porTarifa, porAusencia, noLlego, total, cargoVisita: cargo, cargoTecnico, reembolso, tardia, mensaje };
 }
 
+// ── Registro de cancelaciones, para soporte ──
+const KM_EN_LA_PUERTA = 0.3;
+
+// 'tecnico' = "No puedo ir"; 'no_llego' = el cliente canceló porque no llegó;
+// 'ausente' = no había nadie; 'ajuste' = sin acuerdo de tarifa; 'cliente' = lo demás.
+// Las anteriores a 2026-12-14 no lo guardaron: se deduce.
+function tipoCancelacion(c) {
+  if (c.tipo) return c.tipo;
+  if (c.motivo === 'El técnico no llegó') return 'no_llego';
+  if (c.motivo === 'El cliente no estaba en el domicilio') return 'ausente';
+  if (c.canceladoPor === 'usuario') return 'cliente';
+  return c.cargoVisita > 0 ? 'ajuste' : 'tecnico';
+}
+
+// Señal de que pudieron arreglarse por fuera: el técnico estaba en la puerta y el
+// trabajo se cayó sin que nadie pagara nada
+function posibleArreglo(c) {
+  if (c.distanciaM == null || c.distanciaM > KM_EN_LA_PUERTA * 1000) return false;
+  const tipo = tipoCancelacion(c);
+  return tipo === 'tecnico' || tipo === 'no_llego' || (tipo === 'cliente' && !c.cargoVisita);
+}
+
+// Técnicos con fallas en las filas recibidas; "seguido" = dos o más
+function resumenPorTecnico(filas) {
+  const por = new Map();
+  for (const c of filas) {
+    const tipo = tipoCancelacion(c);
+    const enPuerta = posibleArreglo(c);
+    if (!c.tecnicoId || (tipo !== 'tecnico' && tipo !== 'no_llego' && !enPuerta)) continue;
+    const r = por.get(c.tecnicoId) || { tecnicoId: c.tecnicoId, noPudoIr: 0, noLlego: 0, enPuerta: 0, tardias: 0 };
+    if (tipo === 'tecnico') r.noPudoIr++;
+    if (tipo === 'no_llego') r.noLlego++;
+    if (enPuerta) r.enPuerta++;
+    if (c.tardia) r.tardias++;
+    por.set(c.tecnicoId, r);
+  }
+  const fallas = (r) => r.noPudoIr + r.noLlego;
+  return [...por.values()]
+    .map(r => ({ ...r, seguido: fallas(r) >= 2 }))
+    .sort((a, b) => b.enPuerta - a.enPuerta || fallas(b) - fallas(a));
+}
+
 module.exports = {
   evaluarCancelacion, horaLlegada, noLlegoDesde, retiroPorAusenciaDesde, cargoCliente, anulable, CARGO_VISITA, GRACIA_CLIENTE_MS,
   GRACIA_TECNICO_MS, ANTICIPO_AGENDADO_MS, PLAZO_TARIFA_MS, PLAZO_AUSENTE_MS, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA,
+  KM_EN_LA_PUERTA, tipoCancelacion, posibleArreglo, resumenPorTecnico,
 };

@@ -60,6 +60,8 @@ router.patch('/sec/:id/decidir', [
   body('decision').isIn(['aprobar', 'rechazar']).withMessage('decision debe ser aprobar o rechazar'),
 ], soporteController.decidirSec);
 
+router.get('/cancelaciones', soporteController.listarCancelaciones);
+
 router.get('/solicitudes', soporteController.listarSolicitudes);
 router.get('/solicitudes/:id', soporteController.obtenerSolicitud);
 

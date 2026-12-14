@@ -10,7 +10,7 @@ const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
 const { crearTicketAjusteTarifa } = require('../services/ticketingProvider');
 const { avisarSoporteAjuste } = require('../services/ajustesService');
 const { tarjetaDe, devolver, prepararPagoAdicional, cobrarConTarjeta } = require('../services/cobrosService');
-const { evaluarCancelacion, horaLlegada, noLlegoDesde, retiroPorAusenciaDesde, cargoCliente, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA } = require('../utils/cancelacion');
+const { evaluarCancelacion, horaLlegada, noLlegoDesde, retiroPorAusenciaDesde, cargoCliente, KM_EN_LA_PUERTA, AVISO_ACEPTAR_REEMBOLSO, AVISO_DEVUELTO_TARJETA } = require('../utils/cancelacion');
 const { solicitudesVetadas, tecnicosQueCancelaron } = require('../utils/vetos');
 const { tecnicosOcupados } = require('../utils/ocupado');
 const { pagarAntesDe, ofertaVencida } = require('../utils/plazos');
@@ -442,7 +442,6 @@ exports.enCamino = async (req, res, next) => {
 // Técnico: llegó y no hay nadie. Queda la hora del aviso; pasada la espera
 // puede retirarse y recibe el cargo de visita (utils/cancelacion.js)
 // ─────────────────────────────────────────────
-const KM_EN_LA_PUERTA = 0.3;
 
 exports.clienteAusente = async (req, res, next) => {
   try {
@@ -1347,9 +1346,31 @@ exports.vistaCancelacion = async (req, res, next) => {
     // El técnico nunca recibe lo que pagó el cliente
     res.json(esCliente
       ? { permitido, status, mensaje, cargoVisita, reembolso }
-      : { permitido, status, mensaje, cargoVisita: cargoTecnico, tardia });
+      : { permitido, status, mensaje, cargoVisita: cargoTecnico, tardia, pideMotivo: !r.porTarifa && !r.porAusencia });
   } catch (err) { next(err); }
 };
+
+// A qué distancia del domicilio estaba el técnico al cancelar: con la ubicación que
+// manda su teléfono al retirarse o, si no viene (o cancela el cliente), con la última
+// que compartió en los 15 min anteriores. Soporte la usa para detectar arreglos por fuera.
+const UBICACION_VIGENTE_MS = 15 * 60 * 1000;
+async function distanciaAlCancelar(solicitud, enviada) {
+  if (!solicitud.tecnicoId || !solicitud.latitud || !solicitud.longitud) return {};
+  let { lat, lng } = enviada;
+  let cuando = new Date();
+  if (typeof lat !== 'number' || typeof lng !== 'number') {
+    const t = await prisma.tecnico.findUnique({
+      where: { id: solicitud.tecnicoId },
+      select: { latitud: true, longitud: true, ubicacionAt: true },
+    });
+    if (!t?.latitud || !t.longitud || !t.ubicacionAt || cuando - new Date(t.ubicacionAt) > UBICACION_VIGENTE_MS) return {};
+    lat = t.latitud;
+    lng = t.longitud;
+    cuando = t.ubicacionAt;
+  }
+  const km = calcularDistanciaKm(lat, lng, solicitud.latitud, solicitud.longitud);
+  return { distanciaM: Math.round(km * 1000), ubicacionAt: cuando };
+}
 
 // Devuelve en Flow lo retenido, menos el cargo de visita. Si falla la primera
 // devolución no se ha movido nada y se aborta; si falla una posterior se sigue y
@@ -1458,8 +1479,16 @@ exports.cancelar = async (req, res, next) => {
 
     const r = evaluarCancelacion(solicitud, solicitud.pagos, rol);
     if (!r.permitido) throw new AppError(r.mensaje, r.status);
+    const tipo = r.noLlego ? 'no_llego' : r.porAusencia ? 'ausente' : r.porTarifa ? 'ajuste' : esCliente ? 'cliente' : 'tecnico';
+    // "No puedo ir": el técnico tiene que decir por qué
+    if (tipo === 'tecnico' && (motivo === 'Cancelado por el técnico' || String(motivo).length < 5)) {
+      throw new AppError('Indica por qué no puedes ir. Si no te lo pregunta, cierra y vuelve a abrir la app.', 422);
+    }
     // Queda anotado aunque la app mande el motivo genérico
-    const motivoFinal = r.noLlego ? 'El técnico no llegó' : r.porAusencia ? 'El cliente no estaba en el domicilio' : motivo;
+    const motivoFinal = r.noLlego ? 'El técnico no llegó' : r.porAusencia ? 'El cliente no estaba en el domicilio'
+      : r.porTarifa ? 'No se acordó la nueva tarifa' : String(motivo).slice(0, 300);
+    // Si falla el cálculo, la cancelación sigue igual
+    const distancia = await distanciaAlCancelar(solicitud, esTecnico ? req.body : {}).catch(() => ({}));
 
     // Solo una petición pasa de aquí (doble toque o dos teléfonos): evita devolver dos veces
     const tomada = await prisma.solicitud.updateMany({
@@ -1514,6 +1543,8 @@ exports.cancelar = async (req, res, next) => {
         cargoVisita: r.cargoVisita,
         montoReembolsado: reembolsado,
         motivo: motivoFinal,
+        tipo,
+        ...distancia,
       },
     });
 

@@ -255,6 +255,9 @@ model Cancelacion {
   cargoVisita      Float    @default(0)
   montoReembolsado Float    @default(0)
   motivo           String?
+  tipo             String?   // ver tipoCancelacion() en utils/cancelacion.js
+  distanciaM       Int?      // del técnico al domicilio al cancelar
+  ubicacionAt      DateTime? // de cuándo es esa ubicación
   createdAt        DateTime @default(now())
 
   @@map("cancelaciones")
