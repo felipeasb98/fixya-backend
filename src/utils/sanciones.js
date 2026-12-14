@@ -1,17 +1,19 @@
 // Escala de sanciones al técnico (definida por el usuario 2026-12-14):
 //  · falla = "No puedo ir" registrado como cancelación tardía, o "no llegó";
-//  · en 30 días: 1ª sin postular 48 h, 2ª sin postular 1 semana (cumple lo ya asignado),
-//    3ª la evalúa soporte;
+//  · en 30 días: 1ª aviso, 2ª sin postular 48 h, 3ª sin postular 1 semana (cumple lo ya
+//    asignado), 4ª la evalúa soporte;
 //  · estar en la puerta no sanciona: solo manda el caso a revisión.
 const prisma = require('../lib/prisma');
 const { tipoCancelacion } = require('./cancelacion');
 
 const VENTANA_MS = 30 * 24 * 60 * 60 * 1000;
-// Las dos primeras fallas suspenden solas; desde la tercera decide una persona
-const SUSPENSIONES = [
-  { ms: 48 * 60 * 60 * 1000, texto: '48 horas' },
-  { ms: 7 * 24 * 60 * 60 * 1000, texto: '1 semana' },
-];
+// Por número de falla: la 1ª solo avisa, la 2ª y la 3ª suspenden y desde la 4ª decide
+// una persona
+const SUSPENSIONES = {
+  2: { ms: 48 * 60 * 60 * 1000, texto: '48 horas' },
+  3: { ms: 7 * 24 * 60 * 60 * 1000, texto: '1 semana' },
+};
+const FALLAS_PARA_REVISION = 4;
 // Desde cuándo rige la escala: lo anterior no cuenta
 const VIGENTE_DESDE = new Date('2026-12-14T00:00:00-03:00');
 
@@ -28,9 +30,9 @@ async function fallasVigentes(tecnicoId, ahora = new Date()) {
 }
 
 // Lo que pasa si la falla número "n" de los últimos 30 días es esta
-const consecuenciaTexto = (n) => SUSPENSIONES[n - 1]
-  ? `no podrás postular por ${SUSPENSIONES[n - 1].texto}`
-  : 'FixYa revisará tu cuenta';
+const consecuenciaTexto = (n) => n >= FALLAS_PARA_REVISION ? 'FixYa revisará tu cuenta'
+  : SUSPENSIONES[n] ? `no podrás postular por ${SUSPENSIONES[n].texto}`
+    : 'recibirás un aviso';
 
 const cuando = (d) => new Date(d).toLocaleString('es-CL', {
   timeZone: 'America/Santiago', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
@@ -60,10 +62,10 @@ async function estadoSancion(tecnicoId) {
     tecnicosSuspendidos([tecnicoId]),
     prisma.sancion.findFirst({ where: { tecnicoId, tipo: 'revision', resueltaAt: null } }),
   ]);
-  return { fallas, suspendidoHasta: suspendidos.get(tecnicoId) || null, enRevision: !!revision && fallas >= 3 };
+  return { fallas, suspendidoHasta: suspendidos.get(tecnicoId) || null, enRevision: !!revision && fallas >= FALLAS_PARA_REVISION };
 }
 
 module.exports = {
-  VIGENTE_DESDE, SUSPENSIONES, esFalla, fallasVigentes, consecuenciaTexto, mensajeSuspendido,
+  VIGENTE_DESDE, SUSPENSIONES, FALLAS_PARA_REVISION, esFalla, fallasVigentes, consecuenciaTexto, mensajeSuspendido,
   tecnicosSuspendidos, estadoSancion,
 };

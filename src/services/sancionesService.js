@@ -3,7 +3,7 @@ const prisma = require('../lib/prisma');
 const { notificarTecnico } = require('./notificacionService');
 const { AppError } = require('../utils/AppError');
 const { posibleArreglo } = require('../utils/cancelacion');
-const { SUSPENSIONES, esFalla, fallasVigentes, mensajeSuspendido } = require('../utils/sanciones');
+const { SUSPENSIONES, FALLAS_PARA_REVISION, esFalla, fallasVigentes, mensajeSuspendido } = require('../utils/sanciones');
 
 const avisar = (io, tecnicoId, titulo, cuerpo, solicitudId = '') =>
   notificarTecnico(io, tecnicoId, { tipo: 'sancion', titulo, cuerpo, solicitudId });
@@ -26,8 +26,12 @@ async function aplicarEscala(io, cancelacion) {
   if (!esFalla(cancelacion)) return;
 
   const n = Math.max(1, await fallasVigentes(tecnicoId));
-  const suspension = SUSPENSIONES[n - 1];
-  if (suspension) {
+  const suspension = SUSPENSIONES[n];
+  if (n === 1) {
+    await prisma.sancion.create({ data: { tecnicoId, tipo: 'aviso', motivo: '1ª falla en 30 días', cancelacionId } });
+    await avisar(io, tecnicoId, 'Aviso por una falla',
+      `Quedó registrada una cancelación tardía o una llegada incumplida. Con otra en 30 días no podrás postular por ${SUSPENSIONES[2].texto}.`, solicitudId);
+  } else if (n < FALLAS_PARA_REVISION) {
     const hasta = new Date(Date.now() + suspension.ms);
     await prisma.sancion.create({ data: { tecnicoId, tipo: 'suspension', motivo: `${n}ª falla en 30 días`, hasta, cancelacionId } });
     await avisar(io, tecnicoId, `Suspensión de ${suspension.texto}`,
@@ -67,7 +71,7 @@ async function decidirSancion(io, { tecnicoId, accion, dias, nota, agente }) {
       data: { tecnicoId, tipo: 'suspension', motivo: nota, hasta, decision: `Suspendido ${dias} días`, decididoPor: agente },
     });
     await avisar(io, tecnicoId, 'Cuenta suspendida', `${mensajeSuspendido(hasta)} Motivo: ${nota}`);
-  } else if (await fallasVigentes(tecnicoId) >= 3) {
+  } else if (await fallasVigentes(tecnicoId) >= FALLAS_PARA_REVISION) {
     // Solo se avisa a quien supo que lo estaban revisando
     await avisar(io, tecnicoId, 'Revisión terminada', `FixYa revisó tu cuenta y no aplicará medidas. ${nota}`);
   }
