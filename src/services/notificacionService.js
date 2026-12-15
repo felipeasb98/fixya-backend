@@ -11,6 +11,7 @@ const { direccionAproximada, coordAproximada } = require('../utils/direccion');
 const { desglosarPagoCliente } = require('../utils/helpers');
 const { tecnicosOcupados } = require('../utils/ocupado');
 const { tecnicosSuspendidos } = require('../utils/sanciones');
+const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
 
 
 
@@ -28,8 +29,11 @@ async function notificarTecnicos(io, solicitud, { excluirIds = [] } = {}) {
       disponible: true,
       rubros: { some: { rubroId: solicitud.rubroId } },
     },
-    select: { id: true, fcmToken: true, latitud: true, longitud: true, comisionPct: true },
+    select: { id: true, fcmToken: true, latitud: true, longitud: true, comisionPct: true, secVerificado: true, secVencimiento: true },
   });
+
+  // Un trabajo SEC solo se le avisa a quien puede tomarlo (certificación vigente)
+  if (TRABAJOS_SEC.includes(solicitud.trabajo)) tecnicos = tecnicos.filter(t => secVigente(t));
 
   // A un técnico suspendido no se le avisan trabajos nuevos
   const suspendidos = await tecnicosSuspendidos(tecnicos.map(t => t.id));

@@ -12,7 +12,14 @@ function fechaVencimientoSec(valor, ahora = new Date()) {
 }
 
 // Trabajos que solo pueden tomar técnicos con certificación SEC vigente
+// Toda la electricidad exige SEC (decidido por el usuario 2026-12-15). Los de gas
+// no están en el catálogo de la app todavía: quedan listos para cuando se agreguen.
 const TRABAJOS_SEC = [
+  'Enchufe que no funciona',
+  'Interruptor malo',
+  'Cambio de luminaria',
+  'Instalación de lámpara',
+  'Instalación de timbre o citófono simple',
   'Corte parcial de luz en zona específica',
   'Problema con automático (breaker)',
   'Diagnóstico eléctrico (sin obras)',

@@ -519,7 +519,7 @@ exports.decidirSec = async (req, res, next) => {
     await notificarTecnico(req.io, t.id, {
       tipo: 'sec_resultado',
       titulo: aprobar ? '🛡️ Certificación SEC aprobada' : 'Certificado SEC rechazado',
-      cuerpo: aprobar ? 'Ya puedes tomar trabajos de gas y electricidad avanzada.' : 'Motivo: ' + motivo,
+      cuerpo: aprobar ? 'Ya puedes tomar trabajos de electricidad.' : 'Motivo: ' + motivo,
     });
     res.json({ message: aprobar ? 'Certificación aprobada' : 'Certificación rechazada' });
   } catch (err) { next(err); }
