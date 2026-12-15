@@ -11,7 +11,7 @@ const { direccionAproximada, coordAproximada } = require('../utils/direccion');
 const { desglosarPagoCliente } = require('../utils/helpers');
 const { tecnicosOcupados } = require('../utils/ocupado');
 const { tecnicosSuspendidos } = require('../utils/sanciones');
-const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
+const { requiereSec, secVigente } = require('../utils/sec');
 
 
 
@@ -33,7 +33,9 @@ async function notificarTecnicos(io, solicitud, { excluirIds = [] } = {}) {
   });
 
   // Un trabajo SEC solo se le avisa a quien puede tomarlo (certificación vigente)
-  if (TRABAJOS_SEC.includes(solicitud.trabajo)) tecnicos = tecnicos.filter(t => secVigente(t));
+  const rubro = solicitud.rubro
+    || await prisma.rubro.findUnique({ where: { id: solicitud.rubroId }, select: { nombre: true } });
+  if (requiereSec(solicitud.trabajo, rubro?.nombre)) tecnicos = tecnicos.filter(t => secVigente(t));
 
   // A un técnico suspendido no se le avisan trabajos nuevos
   const suspendidos = await tecnicosSuspendidos(tecnicos.map(t => t.id));

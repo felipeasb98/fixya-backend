@@ -7,7 +7,7 @@ const { validationResult } = require('express-validator');
 const { authenticate } = require('../middlewares/authenticate');
 const { soloRol } = require('../middlewares/soloRol');
 const { AppError } = require('../utils/AppError');
-const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
+const { requiereSec, secVigente } = require('../utils/sec');
 const { notificarUsuario } = require('../services/notificacionService');
 const { solicitudesVetadas } = require('../utils/vetos');
 const { tecnicosOcupados, MSJ_OCUPADO } = require('../utils/ocupado');
@@ -33,7 +33,7 @@ router.post('/', authenticate, soloRol('tecnico'), [
     const tiempoEta = req.body.tiempoEta ? Number(req.body.tiempoEta) : undefined;
     const tecnicoId = req.user.id;
 
-    const solicitud = await prisma.solicitud.findUnique({ where: { id: solicitudId } });
+    const solicitud = await prisma.solicitud.findUnique({ where: { id: solicitudId }, include: { rubro: { select: { nombre: true } } } });
     if (!solicitud) throw new AppError('Solicitud no encontrada', 404);
     if (!['PENDIENTE', 'CON_POSTULANTES'].includes(solicitud.estado)) {
       throw new AppError('Esta solicitud ya no acepta postulaciones', 409);
@@ -58,7 +58,7 @@ router.post('/', authenticate, soloRol('tecnico'), [
 
     // Trabajos SEC: solo con certificación vigente (antes el filtro estaba solo en
     // la lista de disponibles y se podía postular directo por la API)
-    if (TRABAJOS_SEC.includes(solicitud.trabajo)) {
+    if (requiereSec(solicitud.trabajo, solicitud.rubro?.nombre)) {
       const t = await prisma.tecnico.findUnique({ where: { id: tecnicoId }, select: { secVerificado: true, secVencimiento: true } });
       if (!secVigente(t)) throw new AppError('Este trabajo requiere certificación SEC vigente', 403);
     }

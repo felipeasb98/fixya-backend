@@ -27,6 +27,12 @@ const TRABAJOS_SEC = [
   'Cambio de caldera', 'Instalación de cañería',
 ];
 
+// Rubros que exigen SEC completos. El servidor acepta el nombre del trabajo tal como
+// lo manda la app: mirando solo el nombre, renombrar un trabajo eléctrico saltaba la exigencia.
+const RUBROS_SEC = ['electricidad'];
+
+const requiereSec = (trabajo, rubroNombre) => TRABAJOS_SEC.includes(trabajo) || RUBROS_SEC.includes(rubroNombre);
+
 // Vigente = aprobada por soporte y sin vencer. (Antes solo se miraba
 // secVerificado y una certificación vencida seguía habilitando los trabajos.)
 function secVigente(t, ahora = new Date()) {
@@ -50,4 +56,4 @@ function estadoSec(t, ahora = new Date()) {
   };
 }
 
-module.exports = { TRABAJOS_SEC, secVigente, estadoSec, fechaVencimientoSec };
+module.exports = { TRABAJOS_SEC, RUBROS_SEC, requiereSec, secVigente, estadoSec, fechaVencimientoSec };

@@ -6,7 +6,7 @@ const { generarCodigo, limpiarUrlsFotos } = require('../utils/helpers');
 const { notificarTecnicos, notificarUsuario, notificarTecnico } = require('../services/notificacionService');
 const { calcularDistanciaKm } = require('../utils/geo');
 const { ocultarDatosCliente } = require('../utils/direccion');
-const { TRABAJOS_SEC, secVigente } = require('../utils/sec');
+const { TRABAJOS_SEC, RUBROS_SEC, secVigente } = require('../utils/sec');
 const { crearTicketAjusteTarifa } = require('../services/ticketingProvider');
 const { avisarSoporteAjuste } = require('../services/ajustesService');
 const { tarjetaDe, devolver, prepararPagoAdicional, cobrarConTarjeta } = require('../services/cobrosService');
@@ -140,9 +140,11 @@ exports.disponibles = async (req, res, next) => {
         id: { notIn: vetadas },
         estado: { in: ['PENDIENTE', 'CON_POSTULANTES'] },
         rubroId: { in: rubroIds },
-        // Con SEC vigente (aprobada y sin vencer) ve todos; si no, se excluyen los trabajos SEC
+        // Con SEC vigente (aprobada y sin vencer) ve todos; si no, se excluyen los trabajos
+        // SEC y todo lo del rubro que la exige (ver requiereSec en utils/sec.js)
         ...(!secVigente(tecnico) && {
           trabajo: { notIn: getTrabajosSEC() },
+          rubro: { nombre: { notIn: RUBROS_SEC } },
         }),
       },
       orderBy: [

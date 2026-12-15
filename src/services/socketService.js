@@ -1,5 +1,6 @@
 const { verifyAccessToken } = require('../utils/jwt');
 const prisma = require('../lib/prisma');
+const { sesionCerrada } = require('../utils/sesiones');
 
 const connectedUsers   = new Map();
 const connectedTecnicos = new Map();
@@ -8,17 +9,24 @@ let _io;
 function initSocket(io) {
   _io = io;
 
-  io.use((socket, next) => {
+  io.use(async (socket, next) => {
     const token = socket.handshake.auth?.token || socket.handshake.query?.token;
     if (!token) return next(new Error('Token requerido'));
+    let payload;
     try {
-      const payload = verifyAccessToken(token);
-      socket.userId  = payload.id;
-      socket.userRol = payload.rol;
-      next();
+      payload = verifyAccessToken(token);
     } catch {
-      next(new Error('Token invalido'));
+      return next(new Error('Token invalido'));
     }
+    try {
+      // Mismo mensaje que un token vencido: la app intenta renovarlo y, rechazada, pide ingresar
+      if (await sesionCerrada(payload)) return next(new Error('Token invalido'));
+    } catch {
+      return next(new Error('No se pudo verificar la sesión'));
+    }
+    socket.userId  = payload.id;
+    socket.userRol = payload.rol;
+    next();
   });
 
   io.on('connection', (socket) => {

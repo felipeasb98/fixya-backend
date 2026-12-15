@@ -456,8 +456,12 @@ router.delete('/tarjeta', authenticate, soloRol('usuario'), async (req, res, nex
   } catch (err) { next(err); }
 });
 
-// TEMPORAL - diagnóstico Flow
-router.get('/_debug_flow', (req, res) => {
+// TEMPORAL - diagnóstico Flow. Protegido con ADMIN_KEY: muestra parte de la llave.
+router.get('/_debug_flow', (req, res, next) => {
+  const adminKey = req.headers['x-admin-key'];
+  if (!adminKey || !process.env.ADMIN_KEY || adminKey !== process.env.ADMIN_KEY) {
+    return next(new AppError('No autorizado', 403));
+  }
   const key = process.env.FLOW_API_KEY || '';
   const secret = process.env.FLOW_SECRET_KEY || '';
   res.json({

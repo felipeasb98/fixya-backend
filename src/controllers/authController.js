@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { validationResult } = require('express-validator');
 
 const { generateTokens, verifyRefreshToken } = require('../utils/jwt');
+const { olvidarSesion, emitidoAntes } = require('../utils/sesiones');
 const { validarRut } = require('../utils/rut');
 const { AppError } = require('../utils/AppError');
 const { cifrar } = require('../utils/cifrado');
@@ -16,7 +17,7 @@ const MAX_INTENTOS_LOGIN = 5;
 const RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
 // numeroCuenta: la cuenta bancaria del técnico no sale en el login (a la app solo llegan los
 // últimos 4 dígitos, por GET /tecnicos/perfil); antes iba entera y quedaba en el navegador.
-const CAMPOS_PRIVADOS = ['passwordHash', 'intentosFallidos', 'bloqueadoAt', 'resetTokenHash', 'resetTokenExp', 'numeroCuenta', 'flowCustomerId'];
+const CAMPOS_PRIVADOS = ['passwordHash', 'intentosFallidos', 'bloqueadoAt', 'resetTokenHash', 'resetTokenExp', 'sesionesDesde', 'numeroCuenta', 'flowCustomerId'];
 
 const modeloPorRol = (rol) => (rol === 'usuario' ? prisma.usuario : prisma.tecnico);
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
@@ -203,8 +204,14 @@ exports.resetPassword = async (req, res, next) => {
         bloqueadoAt: null,
         resetTokenHash: null,
         resetTokenExp: null,
+        // Cierra las sesiones abiertas (otro teléfono, o quien tuviera la sesión sin permiso)
+        sesionesDesde: new Date(),
+        fcmToken: null,
       },
     });
+    const rolSesion = rol === 'usuario' ? 'usuario' : 'tecnico';
+    olvidarSesion(rolSesion, entidad.id);
+    req.io?.in(rolSesion + ':' + entidad.id).disconnectSockets(true);
 
     res.json({ message: 'Contraseña actualizada. Ya puedes iniciar sesión.' });
   } catch (err) { next(err); }
@@ -213,34 +220,35 @@ exports.resetPassword = async (req, res, next) => {
 // Vuelve a mirar la cuenta antes de renovar la sesión. El refresh dura 90 días y se
 // renueva solo: sin esto, una cuenta de soporte desactivada (o a la que se le quitó el
 // admin) seguía entrando para siempre, porque esAdmin viajaba en el token sin consultarse.
-async function payloadVigente(p) {
+async function payloadVigente(p, emitidoEn) {
   if (p.rol === 'soporte') {
     const c = await prisma.soporte.findUnique({ where: { id: p.id }, select: { activo: true, esAdmin: true, nombre: true } });
     return c && c.activo ? { id: p.id, rol: 'soporte', esAdmin: c.esAdmin, nombre: c.nombre } : null;
   }
   if (p.rol === 'tecnico') {
-    const t = await prisma.tecnico.findUnique({ where: { id: p.id }, select: { activo: true } });
-    return t && t.activo ? p : null;
+    const t = await prisma.tecnico.findUnique({ where: { id: p.id }, select: { activo: true, sesionesDesde: true } });
+    return t && t.activo && !emitidoAntes(emitidoEn, t.sesionesDesde) ? p : null;
   }
   if (p.rol === 'usuario') {
-    const u = await prisma.usuario.findUnique({ where: { id: p.id }, select: { id: true } });
-    return u ? p : null;
+    const u = await prisma.usuario.findUnique({ where: { id: p.id }, select: { sesionesDesde: true } });
+    return u && !emitidoAntes(emitidoEn, u.sesionesDesde) ? p : null;
   }
   return null;
 }
 
 exports.refresh = async (req, res, next) => {
-  let payload;
+  let payload, emitidoEn;
   try {
     const { refreshToken } = req.body;
     if (!refreshToken) throw new AppError('Refresh token requerido', 400);
     const { iat, exp, ...rest } = verifyRefreshToken(refreshToken);
     payload = rest;
+    emitidoEn = iat;
   } catch (err) { return next(new AppError('Refresh token invalido o expirado', 401)); }
 
   try {
     // Un fallo de la base no es una sesión inválida: sale como 500 y la app conserva la sesión
-    const vigente = await payloadVigente(payload);
+    const vigente = await payloadVigente(payload, emitidoEn);
     if (!vigente) return next(new AppError('Refresh token invalido o expirado', 401));
     res.json(generateTokens(vigente));
   } catch (err) { next(err); }

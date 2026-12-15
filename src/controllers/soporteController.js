@@ -440,6 +440,9 @@ exports.verDocumento = async (req, res, next) => {
     const doc = /^[a-f0-9]{48}$/.test(req.params.id)
       ? await prisma.foto.findUnique({ where: { id: req.params.id } }) : null;
     if (!doc || !TIPOS_PRIVADOS.includes(doc.tipo)) throw new AppError('Documento no encontrado', 404);
+    // La cédula solo la abre un administrador (quien aprueba el registro). El certificado SEC
+    // lo revisa cualquier agente.
+    if (doc.tipo === 'cedula' && !req.user.esAdmin) throw new AppError('Solo un administrador puede ver cédulas', 403);
     console.log(`[AUDIT] soporte ${req.user.id} abrió un documento (${doc.tipo}) del técnico ${doc.subidoPorId}`);
     res.set({
       'Content-Type': doc.mime,
