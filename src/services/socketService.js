@@ -29,15 +29,21 @@ function initSocket(io) {
     map.get(userId).add(socket.id);
     socket.join(userRol + ':' + userId);
 
-    // GPS del técnico
-    socket.on('tecnico:gps', ({ lat, lng, solicitudId } = {}) => {
-      if (userRol !== 'tecnico') return;
-      if (solicitudId) {
+    // GPS del técnico. Solo se emite a la sala de un pedido que tiene asignado: antes
+    // cualquier técnico podía mandar posiciones falsas a la sala de cualquier cliente.
+    // El resultado se recuerda un rato por conexión para no consultar la base en cada punto.
+    const trabajos = new Map();
+    socket.on('tecnico:gps', async ({ lat, lng, solicitudId } = {}) => {
+      try {
+        if (userRol !== 'tecnico') return;
+        if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
+        updateTecnicoGPS(userId, lat, lng);
+        if (typeof solicitudId !== 'string' || !solicitudId) return;
+        if (!(await esTrabajoDe(trabajos, userId, solicitudId))) return;
         io.to('solicitud:' + solicitudId).emit('tecnico:ubicacion', {
           tecnicoId: userId, lat, lng, timestamp: new Date().toISOString(),
         });
-      }
-      updateTecnicoGPS(userId, lat, lng);
+      } catch { /* un punto de GPS perdido no es un error */ }
     });
 
     // Unirse a sala de solicitud (con validación de acceso)
@@ -134,6 +140,21 @@ function initSocket(io) {
   });
 }
 
+// ¿Este pedido está asignado a este técnico? Con `cache` (un Map por conexión) recuerda
+// la respuesta 2 minutos; sin él consulta siempre. Los puntos de GPS llegan cada pocos segundos.
+const RECUERDO_TRABAJO_MS = 2 * 60 * 1000;
+async function esTrabajoDe(cache, tecnicoId, solicitudId) {
+  const ahora = Date.now();
+  const previo = cache && cache.get(solicitudId);
+  if (previo && ahora - previo.t < RECUERDO_TRABAJO_MS) return previo.ok;
+  const s = await prisma.solicitud.findFirst({ where: { id: solicitudId, tecnicoId }, select: { id: true } });
+  if (cache) {
+    if (cache.size >= 50) cache.clear(); // un cliente malicioso no puede llenar la memoria con ids
+    cache.set(solicitudId, { ok: !!s, t: ahora });
+  }
+  return !!s;
+}
+
 // Helpers internos — usan el singleton, sin disconnect
 function updateTecnicoGPS(tecnicoId, lat, lng) {
   prisma.tecnico.update({
@@ -175,6 +196,7 @@ module.exports = {
   emitirAUsuario,
   emitirATecnicosDisponibles,
   emitirASolicitud,
+  esTrabajoDe,
   connectedTecnicos,
   connectedUsers,
 };

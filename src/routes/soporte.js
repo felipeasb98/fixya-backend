@@ -6,6 +6,7 @@ const ticketsController = require('../controllers/ticketsController');
 const { authenticate } = require('../middlewares/authenticate');
 const { soloRol } = require('../middlewares/soloRol');
 const { AppError } = require('../utils/AppError');
+const prisma = require('../lib/prisma');
 
 function soloAdmin(req, _res, next) {
   if (!req.user?.esAdmin) return next(new AppError('Solo accesible para administradores', 403));
@@ -23,7 +24,20 @@ router.post('/login', [
 router.post('/_bootstrap_admin', soporteController.bootstrapAdmin);
 router.post('/_desbloquear', soporteController.desbloquearEmergencia);
 
-router.use(authenticate, soloRol('soporte'));
+// El token dura días y lleva esAdmin: sin esto, desactivar una cuenta o quitarle el admin
+// no hacía efecto hasta que venciera. Se lee de la base en cada llamada (el panel es de
+// poco tráfico) y esAdmin / nombre salen de ahí, no del token.
+async function cuentaVigente(req, _res, next) {
+  try {
+    const c = await prisma.soporte.findUnique({ where: { id: req.user.id }, select: { activo: true, esAdmin: true, nombre: true } });
+    if (!c || !c.activo) return next(new AppError('Tu cuenta de soporte está desactivada', 401));
+    req.user.esAdmin = c.esAdmin;
+    req.user.nombre = c.nombre;
+    next();
+  } catch (err) { next(err); }
+}
+
+router.use(authenticate, soloRol('soporte'), cuentaVigente);
 
 router.get('/dashboard', soporteController.dashboard);
 

@@ -12,6 +12,7 @@ const { normalizarTelefono, esUrlFotoPropia } = require('../utils/helpers');
 const { estadoSec, fechaVencimientoSec } = require('../utils/sec');
 const { estadoSancion } = require('../utils/sanciones');
 const { BANCOS, TIPOS_CUENTA, soloDigitos } = require('../utils/cuentas');
+const { esTrabajoDe } = require('../services/socketService');
 
 // Cuenta bancaria para la app: nunca el número completo, solo los últimos 4
 function cuentaParaApp({ banco, tipoCuenta, numeroCuenta, emailBanco }) {
@@ -167,8 +168,9 @@ router.patch('/gps', authenticate, soloRol('tecnico'), [
       data: { latitud, longitud, ubicacionAt: new Date() },
     });
 
-    // Emitir GPS en tiempo real al cliente si hay solicitud activa
-    if (solicitudId) {
+    // Emitir GPS en tiempo real al cliente si hay solicitud activa. Solo a un pedido que
+    // tiene asignado: antes cualquier técnico podía mandar posiciones a la sala de otro cliente.
+    if (typeof solicitudId === 'string' && solicitudId && await esTrabajoDe(null, req.user.id, solicitudId)) {
       req.io.to(`solicitud:${solicitudId}`).emit('tecnico:ubicacion', {
         tecnicoId: req.user.id,
         lat: latitud,

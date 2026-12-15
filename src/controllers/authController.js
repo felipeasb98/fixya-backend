@@ -210,14 +210,40 @@ exports.resetPassword = async (req, res, next) => {
   } catch (err) { next(err); }
 };
 
+// Vuelve a mirar la cuenta antes de renovar la sesión. El refresh dura 90 días y se
+// renueva solo: sin esto, una cuenta de soporte desactivada (o a la que se le quitó el
+// admin) seguía entrando para siempre, porque esAdmin viajaba en el token sin consultarse.
+async function payloadVigente(p) {
+  if (p.rol === 'soporte') {
+    const c = await prisma.soporte.findUnique({ where: { id: p.id }, select: { activo: true, esAdmin: true, nombre: true } });
+    return c && c.activo ? { id: p.id, rol: 'soporte', esAdmin: c.esAdmin, nombre: c.nombre } : null;
+  }
+  if (p.rol === 'tecnico') {
+    const t = await prisma.tecnico.findUnique({ where: { id: p.id }, select: { activo: true } });
+    return t && t.activo ? p : null;
+  }
+  if (p.rol === 'usuario') {
+    const u = await prisma.usuario.findUnique({ where: { id: p.id }, select: { id: true } });
+    return u ? p : null;
+  }
+  return null;
+}
+
 exports.refresh = async (req, res, next) => {
+  let payload;
   try {
     const { refreshToken } = req.body;
     if (!refreshToken) throw new AppError('Refresh token requerido', 400);
     const { iat, exp, ...rest } = verifyRefreshToken(refreshToken);
-    const tokens = generateTokens(rest);
-    res.json(tokens);
-  } catch (err) { next(new AppError('Refresh token invalido o expirado', 401)); }
+    payload = rest;
+  } catch (err) { return next(new AppError('Refresh token invalido o expirado', 401)); }
+
+  try {
+    // Un fallo de la base no es una sesión inválida: sale como 500 y la app conserva la sesión
+    const vigente = await payloadVigente(payload);
+    if (!vigente) return next(new AppError('Refresh token invalido o expirado', 401));
+    res.json(generateTokens(vigente));
+  } catch (err) { next(err); }
 };
 
 exports.logout = async (req, res, next) => {
