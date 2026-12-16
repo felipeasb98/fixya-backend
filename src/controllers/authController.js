@@ -11,13 +11,14 @@ const { cifrar } = require('../utils/cifrado');
 const { leerDocumento, nuevoDocumento, urlDocumento } = require('../utils/documentos');
 const { fechaVencimientoSec } = require('../utils/sec');
 const { normalizarTelefono } = require('../utils/helpers');
+const { fechaDeMayorDeEdad } = require('../utils/edad');
 const { enviarEmailResetPassword } = require('../services/emailService');
 
 const MAX_INTENTOS_LOGIN = 5;
 const RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
 // numeroCuenta: la cuenta bancaria del técnico no sale en el login (a la app solo llegan los
 // últimos 4 dígitos, por GET /tecnicos/perfil); antes iba entera y quedaba en el navegador.
-const CAMPOS_PRIVADOS = ['passwordHash', 'intentosFallidos', 'bloqueadoAt', 'resetTokenHash', 'resetTokenExp', 'sesionesDesde', 'numeroCuenta', 'flowCustomerId'];
+const CAMPOS_PRIVADOS = ['passwordHash', 'intentosFallidos', 'bloqueadoAt', 'resetTokenHash', 'resetTokenExp', 'sesionesDesde', 'fechaNacimiento', 'numeroCuenta', 'flowCustomerId'];
 
 const modeloPorRol = (rol) => (rol === 'usuario' ? prisma.usuario : prisma.tecnico);
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
@@ -42,6 +43,7 @@ exports.registroUsuario = async (req, res, next) => {
     if (!errors.isEmpty()) return res.status(422).json({ errors: errors.array() });
 
     const { nombre, email, password, telefono, rut } = req.body;
+    const fechaNacimiento = fechaDeMayorDeEdad(req.body.fechaNacimiento);
     const existe = await prisma.usuario.findUnique({ where: { email } });
     if (existe) throw new AppError('Este email ya esta registrado', 409);
     if (rut && !validarRut(rut)) throw new AppError('RUT invalido', 422);
@@ -49,7 +51,7 @@ exports.registroUsuario = async (req, res, next) => {
     const passwordHash = await bcrypt.hash(password, 12);
     const usuario = await prisma.usuario.create({
       // Mismo formato que al editarlo en el perfil (+56…); si no se reconoce, tal cual
-      data: { nombre, email, telefono: normalizarTelefono(telefono) || telefono, passwordHash, rut: rut || null },
+      data: { nombre, email, telefono: normalizarTelefono(telefono) || telefono, passwordHash, rut: rut || null, fechaNacimiento },
       select: { id: true, nombre: true, email: true, telefono: true, createdAt: true },
     });
 
@@ -66,6 +68,7 @@ exports.registroTecnico = async (req, res, next) => {
     if (!errors.isEmpty()) return res.status(422).json({ error: errors.array()[0].msg, errors: errors.array() });
 
     const { nombre, email, password, telefono, rut, rubros, banco, tipoCuenta, numeroCuenta, emailBanco, descripcion } = req.body;
+    const fechaNacimiento = fechaDeMayorDeEdad(req.body.fechaNacimiento);
 
     const existeEmail = await prisma.tecnico.findUnique({ where: { email } });
     if (existeEmail) throw new AppError('Este email ya esta registrado', 409);
@@ -98,7 +101,7 @@ exports.registroTecnico = async (req, res, next) => {
     const [tecnico] = await prisma.$transaction([
       prisma.tecnico.create({
         data: {
-          id, nombre, email, telefono: normalizarTelefono(telefono) || telefono, passwordHash, rut,
+          id, nombre, email, telefono: normalizarTelefono(telefono) || telefono, passwordHash, rut, fechaNacimiento,
           banco, tipoCuenta, numeroCuenta: cifrar(numeroCuenta), emailBanco, descripcion,
           activo: false, ...sec,
           rubros: { create: rubrosDB.map(r => ({ rubroId: r.id })) },
