@@ -406,7 +406,7 @@ exports.obtenerSolicitud = async (req, res, next) => {
 // ─────────────────────────────────────────────
 // Vista general de técnicos y usuarios (lectura)
 // ─────────────────────────────────────────────
-exports.listarTecnicos = async (_req, res, next) => {
+exports.listarTecnicos = async (req, res, next) => {
   try {
     const tecnicos = await prisma.tecnico.findMany({
       orderBy: { createdAt: 'desc' },
@@ -415,7 +415,7 @@ exports.listarTecnicos = async (_req, res, next) => {
         activo: true, disponible: true, comisionPct: true, plan: true,
         ratingPromedio: true, totalRatings: true, trabajosCompletados: true,
         secCertificado: true, secVerificado: true, createdAt: true,
-        banco: true, tipoCuenta: true, numeroCuenta: true,
+        banco: true, tipoCuenta: true, numeroCuenta: true, fechaNacimiento: true,
         rubros: { include: { rubro: { select: { nombre: true, emoji: true } } } },
       },
     });
@@ -424,10 +424,12 @@ exports.listarTecnicos = async (_req, res, next) => {
       where: { tipo: 'cedula', subidoPorId: { in: tecnicos.map(t => t.id) } },
       select: { id: true, subidoPorId: true },
     });
-    // El número de cuenta nunca sale en la lista: solo si tiene cuenta registrada
+    // El número de cuenta nunca sale en la lista: solo si tiene cuenta registrada.
+    // La fecha de nacimiento, como la cédula, solo a administradores.
     res.json({
-      tecnicos: tecnicos.map(({ numeroCuenta, ...t }) => ({
+      tecnicos: tecnicos.map(({ numeroCuenta, fechaNacimiento, ...t }) => ({
         ...t, cuentaRegistrada: !!numeroCuenta,
+        ...(req.user.esAdmin && { fechaNacimiento }),
         cedula: cedulas.filter(c => c.subidoPorId === t.id).map(c => c.id),
       })),
     });
