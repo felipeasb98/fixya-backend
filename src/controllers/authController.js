@@ -79,13 +79,21 @@ exports.registroTecnico = async (req, res, next) => {
     const rubrosDB = await prisma.rubro.findMany({ where: { nombre: { in: rubros }, activo: true } });
     if (rubrosDB.length !== rubros.length) throw new AppError('Uno o mas rubros no son validos', 422);
 
-    // Cédula (uno o dos archivos) obligatoria; certificado SEC opcional, con su vencimiento
+    // Cédula obligatoria, una foto de cada lado (soporte lee su código QR); certificado
+    // SEC opcional, con su vencimiento
     const { cedulaDocs, secDoc, secVencimiento } = req.body;
-    if (!Array.isArray(cedulaDocs) || !cedulaDocs.length || cedulaDocs.length > 2) {
-      throw new AppError('Sube la foto de tu cédula de identidad', 422);
+    if (!Array.isArray(cedulaDocs) || cedulaDocs.length !== 2) {
+      throw new AppError('Sube las fotos de los dos lados de tu cédula', 422);
+    }
+    const lados = cedulaDocs.map(d => leerDocumento(d, 'tu cédula'));
+    if (lados.some(d => d.mime === 'application/pdf')) {
+      throw new AppError('La cédula debe ser una foto (JPG o PNG), no un PDF', 422);
+    }
+    if (lados[0].datos.equals(lados[1].datos)) {
+      throw new AppError('Subiste la misma foto dos veces: falta el otro lado de la cédula', 422);
     }
     const id = crypto.randomUUID();
-    const documentos = cedulaDocs.map(d => nuevoDocumento(leerDocumento(d, 'tu cédula'), 'cedula', id));
+    const documentos = lados.map(d => nuevoDocumento(d, 'cedula', id));
     let sec = {};
     if (secDoc) {
       const doc = nuevoDocumento(leerDocumento(secDoc, 'tu certificado SEC'), 'sec_registro', id);
