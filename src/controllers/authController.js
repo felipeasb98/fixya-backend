@@ -135,7 +135,12 @@ exports.login = async (req, res, next) => {
       entidad = await prisma.usuario.findUnique({ where: { email } });
     } else {
       entidad = await prisma.tecnico.findUnique({ where: { email } });
-      if (entidad && !entidad.activo) throw new AppError('Tu cuenta esta pendiente de verificacion.', 403);
+      if (entidad && entidad.eliminadoAt) entidad = null; // cuenta eliminada: como si no existiera
+      if (entidad && !entidad.activo) {
+        throw new AppError(entidad.inhabilitadoAt
+          ? 'Tu cuenta está inhabilitada. Escribe a soporte para más información.'
+          : 'Tu cuenta esta pendiente de verificacion.', 403);
+      }
     }
 
     if (!entidad) throw new AppError('Credenciales incorrectas', 401);

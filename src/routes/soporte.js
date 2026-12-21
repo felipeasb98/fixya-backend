@@ -89,6 +89,13 @@ router.get('/documentos/:id', soporteController.verDocumento);
 router.get('/tecnicos', soporteController.listarTecnicos);
 router.get('/tecnicos/:id/cuenta', soloAdmin, soporteController.verCuentaTecnico);
 router.patch('/tecnicos/:id/aprobar', soloAdmin, soporteController.aprobarTecnico);
+// Inhabilitar, habilitar y eliminar técnicos (el impacto se consulta antes para avisar)
+router.get('/tecnicos/:id/impacto', soloAdmin, soporteController.impactoTecnico);
+router.patch('/tecnicos/:id/inhabilitar', soloAdmin, [
+  body('motivo').trim().isLength({ min: 5, max: 300 }).withMessage('Escribe el motivo (mínimo 5 letras)'),
+], soporteController.inhabilitarTecnico);
+router.patch('/tecnicos/:id/habilitar', soloAdmin, soporteController.habilitarTecnico);
+router.delete('/tecnicos/:id', soloAdmin, soporteController.eliminarTecnico);
 router.get('/usuarios', soporteController.listarUsuarios);
 
 router.get('/cuentas', soloAdmin, soporteController.listarCuentas);
@@ -98,6 +105,7 @@ router.post('/cuentas', soloAdmin, [
   passVal,
 ], soporteController.crearCuenta);
 router.patch('/cuentas/:id', soloAdmin, soporteController.actualizarCuenta);
+router.delete('/cuentas/:id', soloAdmin, soporteController.eliminarCuenta);
 router.patch('/cuentas/:id/desbloquear', soloAdmin, soporteController.desbloquearCuenta);
 
 module.exports = router;

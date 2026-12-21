@@ -379,6 +379,9 @@ exports.elegirTecnico = async (req, res, next) => {
     if ((await tecnicosSuspendidos([tecnicoId])).has(tecnicoId)) {
       throw new AppError('Ese técnico ya no está disponible. Elige a otro.', 409);
     }
+    // Soporte pudo inhabilitarlo después de que el cliente abrió la lista
+    const cuenta = await prisma.tecnico.findUnique({ where: { id: tecnicoId }, select: { activo: true } });
+    if (!cuenta?.activo) throw new AppError('Ese técnico ya no está disponible. Elige a otro.', 409);
 
     // Actualizar solicitud
     const actualizada = await prisma.solicitud.update({

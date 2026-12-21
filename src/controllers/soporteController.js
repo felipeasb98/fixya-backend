@@ -1,8 +1,10 @@
 const prisma = require('../lib/prisma');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const { validationResult } = require('express-validator');
 
 const { generateTokens } = require('../utils/jwt');
+const { olvidarSesion } = require('../utils/sesiones');
 const { AppError } = require('../utils/AppError');
 const { descifrar } = require('../utils/cifrado');
 const { TIPOS_PRIVADOS } = require('../utils/documentos');
@@ -161,6 +163,24 @@ exports.actualizarCuenta = async (req, res, next) => {
       select: { id: true, nombre: true, email: true, esAdmin: true, activo: true },
     });
     res.json({ message: 'Cuenta actualizada', cuenta });
+  } catch (err) { next(err); }
+};
+
+// Eliminar una cuenta de soporte. Antes hay que desactivarla (así no se borra por error a quien
+// está trabajando), y no se puede eliminar la propia. Lo que esa persona ya resolvió guarda su
+// nombre en cada registro, así que el historial no cambia.
+exports.eliminarCuenta = async (req, res, next) => {
+  try {
+    if (req.params.id === req.user.id) throw new AppError('No puedes eliminar tu propia cuenta', 409);
+    const c = await prisma.soporte.findUnique({
+      where: { id: req.params.id }, select: { id: true, activo: true },
+    });
+    if (!c) throw new AppError('Cuenta no encontrada', 404);
+    if (c.activo) throw new AppError('Desactiva la cuenta antes de eliminarla', 409);
+
+    await prisma.soporte.delete({ where: { id: c.id } });
+    console.log(`[AUDIT] soporte ${req.user.id} eliminó la cuenta de soporte ${c.id}`);
+    res.json({ message: 'Cuenta eliminada' });
   } catch (err) { next(err); }
 };
 
@@ -409,10 +429,12 @@ exports.obtenerSolicitud = async (req, res, next) => {
 exports.listarTecnicos = async (req, res, next) => {
   try {
     const tecnicos = await prisma.tecnico.findMany({
+      where: { eliminadoAt: null }, // los eliminados ya no figuran
       orderBy: { createdAt: 'desc' },
       select: {
         id: true, nombre: true, email: true, telefono: true, rut: true,
-        activo: true, disponible: true, comisionPct: true, plan: true,
+        activo: true, inhabilitadoAt: true, inhabilitadoMotivo: true,
+        disponible: true, comisionPct: true, plan: true,
         ratingPromedio: true, totalRatings: true, trabajosCompletados: true,
         secCertificado: true, secVerificado: true, createdAt: true,
         banco: true, tipoCuenta: true, numeroCuenta: true, fechaNacimiento: true,
@@ -464,14 +486,181 @@ exports.aprobarTecnico = async (req, res, next) => {
   try {
     const t = await prisma.tecnico.findUnique({
       where: { id: req.params.id },
-      select: { id: true, nombre: true, activo: true },
+      select: { id: true, nombre: true, activo: true, inhabilitadoAt: true, eliminadoAt: true },
     });
-    if (!t) throw new AppError('Técnico no encontrado', 404);
+    if (!t || t.eliminadoAt) throw new AppError('Técnico no encontrado', 404);
     if (t.activo) throw new AppError('Este técnico ya está aprobado', 409);
+    if (t.inhabilitadoAt) throw new AppError('Este técnico está inhabilitado: usa «Habilitar»', 409);
 
     await prisma.tecnico.update({ where: { id: t.id }, data: { activo: true } });
     console.log(`[AUDIT] soporte ${req.user.id} aprobó el registro del técnico ${t.id}`);
     res.json({ message: 'Técnico aprobado: ya puede ingresar' });
+  } catch (err) { next(err); }
+};
+
+// ─────────────────────────────────────────────
+// Inhabilitar, habilitar y eliminar técnicos (solo administradores)
+// ─────────────────────────────────────────────
+const TRABAJOS_EN_CURSO = ['CONFIRMADO', 'EN_CAMINO', 'EN_TRABAJO'];
+const TRABAJOS_SIN_RESOLVER = [...TRABAJOS_EN_CURSO, 'ESPERANDO_CONF', 'DISPUTADO'];
+const NOMBRE_ELIMINADO = 'Técnico eliminado';
+
+// Lo que cuelga de un técnico: se le muestra al administrador antes de actuar y frena los
+// borrados que dejarían plata o trabajos sin resolver
+async function impactoDe(tecnicoId) {
+  const [enCurso, sinResolver, pagosPorResolver, trabajos, pagos, ratings, cancelaciones] = await Promise.all([
+    prisma.solicitud.findMany({ where: { tecnicoId, estado: { in: TRABAJOS_EN_CURSO } }, select: { codigo: true } }),
+    prisma.solicitud.findMany({ where: { tecnicoId, estado: { in: TRABAJOS_SIN_RESOLVER } }, select: { codigo: true } }),
+    // Plata retenida, en disputa o ya liberada pero sin transferir al técnico
+    prisma.pago.count({
+      where: { tecnicoId, OR: [{ estado: { in: ['EN_ESCROW', 'DISPUTADO'] } }, { estado: 'LIBERADO', transferidoAt: null }] },
+    }),
+    prisma.solicitud.count({ where: { tecnicoId } }),
+    prisma.pago.count({ where: { tecnicoId } }),
+    prisma.rating.count({ where: { tecnicoId } }),
+    prisma.cancelacion.count({ where: { tecnicoId } }),
+  ]);
+  return {
+    enCurso: enCurso.map(s => s.codigo),
+    sinResolver: sinResolver.map(s => s.codigo),
+    pagosPorResolver,
+    conHistorial: trabajos + pagos + ratings + cancelaciones > 0,
+  };
+}
+
+// Cierra lo que el técnico tenga abierto: las sesiones (API, renovación y socket) dejan de valer
+function cerrarAccesoTecnico(req, id) {
+  olvidarSesion('tecnico', id);
+  req.io?.in('tecnico:' + id).disconnectSockets(true);
+}
+
+exports.impactoTecnico = async (req, res, next) => {
+  try {
+    const t = await prisma.tecnico.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, nombre: true, activo: true, inhabilitadoAt: true, eliminadoAt: true },
+    });
+    if (!t || t.eliminadoAt) throw new AppError('Técnico no encontrado', 404);
+    res.json({ nombre: t.nombre, activo: t.activo, inhabilitado: !!t.inhabilitadoAt, ...(await impactoDe(t.id)) });
+  } catch (err) { next(err); }
+};
+
+exports.inhabilitarTecnico = async (req, res, next) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return res.status(422).json({ error: errors.array()[0].msg, errors: errors.array() });
+
+    const t = await prisma.tecnico.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, activo: true, eliminadoAt: true },
+    });
+    if (!t || t.eliminadoAt) throw new AppError('Técnico no encontrado', 404);
+    if (!t.activo) throw new AppError('Este técnico no está activo: ya está inhabilitado o espera la aprobación de su registro', 409);
+
+    // Con trabajos en curso solo se inhabilita si el administrador ya lo sabe (`forzar`)
+    const { enCurso } = await impactoDe(t.id);
+    if (enCurso.length && req.body.forzar !== true) {
+      throw new AppError(`Tiene trabajos en curso (${enCurso.join(', ')}). Si lo inhabilitas, no podrá terminarlos.`, 409);
+    }
+
+    const ahora = new Date();
+    await prisma.$transaction([
+      prisma.tecnico.update({
+        where: { id: t.id },
+        data: { activo: false, disponible: false, inhabilitadoAt: ahora, inhabilitadoMotivo: req.body.motivo, sesionesDesde: ahora, fcmToken: null },
+      }),
+      // Sus ofertas abiertas dejan de mostrarse: el cliente ya no puede elegirlo
+      prisma.postulacion.deleteMany({
+        where: { tecnicoId: t.id, estado: 'pendiente', solicitud: { estado: { in: ['PENDIENTE', 'CON_POSTULANTES'] } } },
+      }),
+    ]);
+    cerrarAccesoTecnico(req, t.id);
+    console.log(`[AUDIT] soporte ${req.user.id} inhabilitó al técnico ${t.id}${enCurso.length ? ` con ${enCurso.length} trabajo(s) en curso` : ''}: ${req.body.motivo}`);
+    res.json({ message: 'Técnico inhabilitado', enCurso });
+  } catch (err) { next(err); }
+};
+
+exports.habilitarTecnico = async (req, res, next) => {
+  try {
+    const t = await prisma.tecnico.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, activo: true, inhabilitadoAt: true, eliminadoAt: true },
+    });
+    if (!t || t.eliminadoAt) throw new AppError('Técnico no encontrado', 404);
+    if (t.activo) throw new AppError('Este técnico ya está activo', 409);
+    if (!t.inhabilitadoAt) throw new AppError('Este técnico espera la aprobación de su registro: usa «Aprobar registro»', 409);
+
+    await prisma.tecnico.update({ where: { id: t.id }, data: { activo: true, inhabilitadoAt: null, inhabilitadoMotivo: null } });
+    console.log(`[AUDIT] soporte ${req.user.id} habilitó al técnico ${t.id}`);
+    res.json({ message: 'Técnico habilitado: ya puede ingresar' });
+  } catch (err) { next(err); }
+};
+
+// Eliminar un técnico (antes hay que inhabilitarlo, o ser un registro que no se aprobó).
+// Sin historial de trabajos ni pagos se borra todo. Con historial no se puede borrar la fila
+// sin dañar los pagos y calificaciones de otras personas: se borran sus datos personales y
+// queda como «Técnico eliminado». Con trabajos sin resolver o plata por pagarle no se elimina.
+exports.eliminarTecnico = async (req, res, next) => {
+  try {
+    const t = await prisma.tecnico.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, activo: true, eliminadoAt: true },
+    });
+    if (!t || t.eliminadoAt) throw new AppError('Técnico no encontrado', 404);
+    if (t.activo) throw new AppError('Inhabilita al técnico antes de eliminarlo', 409);
+
+    const imp = await impactoDe(t.id);
+    if (imp.sinResolver.length) {
+      throw new AppError(`Tiene trabajos sin resolver (${imp.sinResolver.join(', ')}). Resuélvelos antes de eliminarlo.`, 409);
+    }
+    if (imp.pagosPorResolver) {
+      throw new AppError(`Tiene ${imp.pagosPorResolver} pago(s) retenido(s), en disputa o por transferir. Resuélvelos antes de eliminarlo.`, 409);
+    }
+
+    let modo;
+    if (!imp.conHistorial) {
+      modo = 'borrado';
+      await prisma.$transaction([
+        prisma.postulacion.deleteMany({ where: { tecnicoId: t.id } }),
+        prisma.foto.deleteMany({ where: { subidoPorId: t.id, subidoPorRol: 'tecnico' } }),
+        prisma.notificacion.deleteMany({ where: { destinoId: t.id, destinoTipo: 'tecnico' } }),
+        prisma.ticketSoporte.deleteMany({ where: { autorId: t.id, autorRol: 'tecnico' } }),
+        prisma.sancion.deleteMany({ where: { tecnicoId: t.id } }),
+        prisma.tecnico.delete({ where: { id: t.id } }),
+      ]);
+    } else {
+      modo = 'anonimizado';
+      const ahora = new Date();
+      const claveAlAzar = await bcrypt.hash(crypto.randomBytes(24).toString('hex'), 10);
+      await prisma.$transaction([
+        // Sus datos personales; las fotos de los trabajos se quedan (son evidencia de reclamos)
+        prisma.foto.deleteMany({
+          where: { subidoPorId: t.id, subidoPorRol: 'tecnico', tipo: { in: [...TIPOS_PRIVADOS, 'sec', 'avatar'] } },
+        }),
+        prisma.notificacion.deleteMany({ where: { destinoId: t.id, destinoTipo: 'tecnico' } }),
+        prisma.tecnicoRubro.deleteMany({ where: { tecnicoId: t.id } }),
+        prisma.ticketSoporte.updateMany({ where: { autorId: t.id, autorRol: 'tecnico' }, data: { autorNombre: NOMBRE_ELIMINADO } }),
+        prisma.mensajeSoporte.updateMany({
+          where: { autorTipo: 'tecnico', ticket: { autorId: t.id, autorRol: 'tecnico' } },
+          data: { autorNombre: NOMBRE_ELIMINADO },
+        }),
+        prisma.tecnico.update({
+          where: { id: t.id },
+          data: {
+            nombre: NOMBRE_ELIMINADO, email: `eliminado-${t.id}@fixya.invalid`, telefono: '', rut: `eliminado-${t.id}`,
+            passwordHash: claveAlAzar, avatarUrl: null, fechaNacimiento: null, descripcion: null,
+            banco: null, tipoCuenta: null, numeroCuenta: null, emailBanco: null,
+            secCertificado: false, secDocUrl: null, secVencimiento: null, secVerificado: false,
+            secEstado: null, secNumero: null, secMotivoRechazo: null,
+            activo: false, disponible: false, latitud: null, longitud: null, ubicacionAt: null, fcmToken: null,
+            resetTokenHash: null, resetTokenExp: null, sesionesDesde: ahora, eliminadoAt: ahora,
+          },
+        }),
+      ]);
+    }
+    cerrarAccesoTecnico(req, t.id);
+    console.log(`[AUDIT] soporte ${req.user.id} eliminó al técnico ${t.id} (${modo})`);
+    res.json({ message: modo === 'borrado' ? 'Técnico eliminado' : 'Técnico eliminado: se conserva su historial sin datos personales', modo });
   } catch (err) { next(err); }
 };
 
