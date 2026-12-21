@@ -131,6 +131,14 @@ async function registrarPagoConfirmado(io, pago, resultado, token) {
     return false;
   }
 
+  // Flow informa cuánto cobró (texto entero, p. ej. "28050"). Si no es lo que se esperaba
+  // solo se avisa en el log: devolver o cobrar la diferencia es a mano (devolver sola la plata
+  // dejaría el pedido como "ya pagado", sin forma de volver a pagarlo)
+  const cobrado = Number(resultado?.amount);
+  if (Number.isFinite(cobrado) && cobrado > 0 && Math.round(cobrado) !== Math.round(pago.monto)) {
+    console.error(`[PAGO MONTO DISTINTO] pago ${pago.id} · se esperaba $${Math.round(pago.monto)} · Flow cobró $${Math.round(cobrado)}: revisar`);
+  }
+
   // Terminó de pagar una solicitud que ya se había cancelado: se devuelve completo
   if (pago.solicitud.estado === 'CANCELADO') {
     const usuario = await prisma.usuario.findUnique({ where: { id: pago.solicitud.usuarioId }, select: { email: true } });
