@@ -23,7 +23,7 @@ router.post('/', authenticate, soloRol('tecnico'), [
   body('solicitudId').notEmpty(),
   body('tiempoEta').optional().isInt({ min: 1, max: 720 }),
   body('llegadaAt').optional().isISO8601(),
-  body('mensaje').optional().trim(),
+  body('mensaje').optional().trim().isLength({ max: 500 }).withMessage('El mensaje es demasiado largo (máximo 500 caracteres)'),
 ], async (req, res, next) => {
   try {
     const errors = validationResult(req);

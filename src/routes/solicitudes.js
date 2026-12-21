@@ -5,8 +5,16 @@ const ctrl = require('../controllers/solicitudesController');
 const { authenticate } = require('../middlewares/authenticate');
 const { soloRol } = require('../middlewares/soloRol');
 
+// Largo máximo de los textos libres (el cuerpo completo ya está limitado a 10 MB)
+const largo = (campo, max, nombre) => body(campo).optional({ nullable: true, checkFalsy: true })
+  .isString().isLength({ max }).withMessage(`${nombre} es demasiado larga (máximo ${max} caracteres)`);
+
 router.post('/', authenticate, soloRol('usuario'), [
-  body('trabajo').trim().notEmpty().withMessage('Tipo de trabajo requerido'),
+  body('trabajo').trim().notEmpty().withMessage('Tipo de trabajo requerido')
+    .isLength({ max: 150 }).withMessage('El tipo de trabajo es demasiado largo'),
+  largo('descripcion', 2000, 'La descripción'),
+  largo('direccion', 300, 'La dirección'),
+  largo('comuna', 100, 'La comuna'),
   body('rubroId').notEmpty().withMessage('Rubro requerido'),
   body('moBase').isFloat({ min: 0 }),
   body('totalEstimado').isFloat({ min: 0 }),
@@ -31,12 +39,12 @@ router.patch('/:id/confirmar', authenticate, soloRol('usuario'), ctrl.confirmarT
 
 router.patch('/:id/confirmar-materiales', authenticate, soloRol('usuario'), ctrl.confirmarMateriales);
 router.post('/:id/reportar-faltante', authenticate, soloRol('usuario'), [
-  body('detalle').trim().notEmpty(),
+  body('detalle').trim().notEmpty().isLength({ max: 1000 }).withMessage('El detalle es demasiado largo (máximo 1000 caracteres)'),
 ], ctrl.reportarFaltante);
 
 router.post('/:id/mod-tarifa', authenticate, soloRol('tecnico'), [
   body('moModificada').isFloat({ min: 0 }),
-  body('motivoModTarifa').trim().notEmpty(),
+  body('motivoModTarifa').trim().notEmpty().isLength({ max: 1000 }).withMessage('El motivo es demasiado largo (máximo 1000 caracteres)'),
 ], ctrl.solicitarModTarifa);
 
 router.patch('/:id/resp-tarifa', authenticate, soloRol('usuario'), [
@@ -44,11 +52,13 @@ router.patch('/:id/resp-tarifa', authenticate, soloRol('usuario'), [
 ], ctrl.responderModTarifa);
 
 router.post('/:id/disputar', authenticate, soloRol('usuario'), [
-  body('motivo').trim().notEmpty().withMessage('Motivo requerido'),
+  body('motivo').trim().notEmpty().withMessage('Motivo requerido')
+    .isLength({ max: 1000 }).withMessage('El motivo es demasiado largo (máximo 1000 caracteres)'),
 ], ctrl.abrirDisputa);
 
 router.post('/:id/disputar/responder', authenticate, soloRol('tecnico'), [
-  body('respuesta').trim().notEmpty().withMessage('Respuesta requerida'),
+  body('respuesta').trim().notEmpty().withMessage('Respuesta requerida')
+    .isLength({ max: 1000 }).withMessage('La respuesta es demasiado larga (máximo 1000 caracteres)'),
 ], ctrl.responderDisputaTecnico);
 
 // Soporte — protegido con x-admin-key, sin rol/login propio todavía
@@ -71,7 +81,7 @@ router.post('/webhook/soporte', [
 
 router.get('/:id/cancelacion', authenticate, ctrl.vistaCancelacion);
 router.patch('/:id/cancelar', authenticate, [
-  body('motivo').trim().notEmpty(),
+  body('motivo').trim().notEmpty().isLength({ max: 500 }).withMessage('El motivo es demasiado largo (máximo 500 caracteres)'),
 ], ctrl.cancelar);
 
 module.exports = router;

@@ -13,7 +13,7 @@ const { AppError } = require('../utils/AppError');
 router.post('/', authenticate, [
   body('solicitudId').notEmpty(),
   body('estrellas').isInt({ min: 1, max: 5 }),
-  body('comentario').optional().trim(),
+  body('comentario').optional().trim().isLength({ max: 500 }).withMessage('El comentario es demasiado largo (máximo 500 caracteres)'),
 ], async (req, res, next) => {
   try {
     const errors = validationResult(req);
@@ -64,9 +64,15 @@ router.post('/', authenticate, [
   } catch (err) { next(err); }
 });
 
-// GET /api/ratings/tecnico/:id — Ratings de un técnico
-router.get('/tecnico/:id', async (req, res, next) => {
+// GET /api/ratings/tecnico/:id — Ratings de un técnico (solo con sesión: trae nombre y foto de
+// quienes calificaron; un técnico inhabilitado o eliminado ya no tiene perfil)
+router.get('/tecnico/:id', authenticate, async (req, res, next) => {
   try {
+    const visible = await prisma.tecnico.findFirst({
+      where: { id: req.params.id, activo: true, eliminadoAt: null }, select: { id: true },
+    });
+    if (!visible) throw new AppError('Técnico no encontrado', 404);
+
     const ratings = await prisma.rating.findMany({
       where: { tecnicoId: req.params.id, estrellasTecnico: { not: null } },
       orderBy: { createdAt: 'desc' },

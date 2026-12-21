@@ -272,6 +272,8 @@ exports.refresh = async (req, res, next) => {
 
 exports.logout = async (req, res, next) => {
   try {
+    // Las cuentas de soporte no tienen token de avisos: no hay nada que borrar
+    if (req.user.rol === 'soporte') return res.json({ message: 'Sesion cerrada' });
     const model = req.user.rol === 'usuario' ? prisma.usuario : prisma.tecnico;
     await model.update({ where: { id: req.user.id }, data: { fcmToken: null } });
     res.json({ message: 'Sesion cerrada' });

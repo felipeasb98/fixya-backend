@@ -125,7 +125,7 @@ router.put('/cuenta-bancaria', authenticate, soloRol('tecnico'), [
 router.patch('/perfil', authenticate, soloRol('tecnico'), [
   body('nombre').optional().trim().notEmpty(),
   body('telefono').optional().customSanitizer(v => normalizarTelefono(v) || '').notEmpty().withMessage('Teléfono inválido. Ej: +56 9 1234 5678'),
-  body('descripcion').optional().trim(),
+  body('descripcion').optional().trim().isLength({ max: 500 }).withMessage('La descripción es demasiado larga (máximo 500 caracteres)'),
   body('avatarUrl').optional({ nullable: true }).custom(v => v === null || esUrlFotoPropia(v)).withMessage('Foto inválida'),
 ], async (req, res, next) => {
   try {
@@ -183,11 +183,12 @@ router.patch('/gps', authenticate, soloRol('tecnico'), [
   } catch (err) { next(err); }
 });
 
-// GET /api/tecnicos/:id — Perfil público de un técnico
-router.get('/:id', async (req, res, next) => {
+// GET /api/tecnicos/:id — Perfil de un técnico (solo con sesión; un técnico inhabilitado,
+// eliminado o con el registro pendiente no tiene perfil)
+router.get('/:id', authenticate, async (req, res, next) => {
   try {
-    const tecnico = await prisma.tecnico.findUnique({
-      where: { id: req.params.id },
+    const tecnico = await prisma.tecnico.findFirst({
+      where: { id: req.params.id, activo: true, eliminadoAt: null },
       select: {
         id: true, nombre: true, avatarUrl: true,
         ratingPromedio: true, totalRatings: true,
