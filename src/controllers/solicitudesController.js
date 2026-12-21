@@ -7,6 +7,7 @@ const { notificarTecnicos, notificarUsuario, notificarTecnico } = require('../se
 const { calcularDistanciaKm } = require('../utils/geo');
 const { ocultarDatosCliente } = require('../utils/direccion');
 const { TRABAJOS_SEC, RUBROS_SEC, secVigente } = require('../utils/sec');
+const { validarPedido } = require('../utils/catalogo');
 const { crearTicketAjusteTarifa } = require('../services/ticketingProvider');
 const { avisarSoporteAjuste } = require('../services/ajustesService');
 const { tarjetaDe, devolver, prepararPagoAdicional, cobrarConTarjeta } = require('../services/cobrosService');
@@ -28,15 +29,17 @@ exports.crear = async (req, res, next) => {
     if (!errors.isEmpty()) return res.status(422).json({ errors: errors.array() });
 
     const {
-      trabajo, rubroId, descripcion, urgencia,
+      trabajo, descripcion, urgencia,
       moBase, matEstimado, totalEstimado,
       latitud, longitud, direccion, comuna,
       agendado, fechaAgendada, bloqueHorario,
       fotosProblema,
     } = req.body;
 
-    // Verificar rubro
-    const rubro = await prisma.rubro.findUnique({ where: { id: rubroId } });
+    // El trabajo, el rubro y los precios salen del catálogo del servidor: lo que mande la
+    // app solo se revisa contra él (el rubro que mande no cuenta, así no se esquiva el SEC)
+    const pedido = validarPedido({ trabajo, urgencia, agendado, moBase, matEstimado, totalEstimado });
+    const rubro = await prisma.rubro.findUnique({ where: { nombre: pedido.rubro } });
     if (!rubro) throw new AppError('Rubro no encontrado', 404);
 
     // Crear la solicitud
@@ -44,13 +47,13 @@ exports.crear = async (req, res, next) => {
       data: {
         codigo: generarCodigo(),
         usuarioId: req.user.id,
-        rubroId,
-        trabajo,
+        rubroId: rubro.id,
+        trabajo: pedido.trabajo,
         descripcion,
-        urgencia: urgencia || 'normal',
-        moBase,
-        matEstimado: matEstimado || 0,
-        totalEstimado,
+        urgencia: pedido.urgencia,
+        moBase: pedido.moBase,
+        matEstimado: pedido.matEstimado,
+        totalEstimado: pedido.totalEstimado,
         latitud: latitud ? parseFloat(latitud) : null,
         longitud: longitud ? parseFloat(longitud) : null,
         direccion,

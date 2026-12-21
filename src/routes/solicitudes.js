@@ -15,7 +15,7 @@ router.post('/', authenticate, soloRol('usuario'), [
   largo('descripcion', 2000, 'La descripción'),
   largo('direccion', 300, 'La dirección'),
   largo('comuna', 100, 'La comuna'),
-  body('rubroId').notEmpty().withMessage('Rubro requerido'),
+  // El rubro lo decide el catálogo del servidor según el trabajo (utils/catalogo.js)
   body('moBase').isFloat({ min: 0 }),
   body('totalEstimado').isFloat({ min: 0 }),
 ], ctrl.crear);
