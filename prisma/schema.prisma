@@ -87,6 +87,8 @@ model Tecnico {
   // Soporte lo inhabilitó: no puede ingresar ni recibir trabajos (se puede habilitar de nuevo)
   inhabilitadoAt      DateTime?
   inhabilitadoMotivo  String?
+  // Soporte pidió inhabilitarlo con trabajos en curso: se hace cuando los termine
+  inhabilitarPendienteAt DateTime?
   // Soporte lo eliminó: se borraron sus datos personales y queda solo el historial de trabajos y pagos
   eliminadoAt         DateTime?
   createdAt           DateTime  @default(now())

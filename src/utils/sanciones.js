@@ -38,20 +38,30 @@ const cuando = (d) => new Date(d).toLocaleString('es-CL', {
   timeZone: 'America/Santiago', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
 });
 
-const mensajeSuspendido = (hasta) =>
-  `No puedes postular a nuevos trabajos hasta el ${cuando(hasta)}. Los que ya tienes asignados debes cumplirlos.`;
+// Sin fecha: soporte lo inhabilitará cuando termine los trabajos que tiene
+const mensajeSuspendido = (hasta) => hasta
+  ? `No puedes postular a nuevos trabajos hasta el ${cuando(hasta)}. Los que ya tienes asignados debes cumplirlos.`
+  : 'Tu cuenta se inhabilitará cuando termines tus trabajos asignados. No puedes tomar trabajos nuevos.';
 
-// De estos técnicos, cuáles no pueden postular ahora y hasta cuándo
+// De estos técnicos, cuáles no pueden tomar trabajos nuevos ahora y hasta cuándo (null: los
+// que se inhabilitarán al terminar)
 async function tecnicosSuspendidos(tecnicoIds, ahora = new Date()) {
   const hasta = new Map();
   if (!tecnicoIds.length) return hasta;
-  const filas = await prisma.sancion.findMany({
-    where: { tecnicoId: { in: tecnicoIds }, tipo: 'suspension', resueltaAt: null, hasta: { gt: ahora } },
-    select: { tecnicoId: true, hasta: true },
-  });
+  const [filas, porInhabilitar] = await Promise.all([
+    prisma.sancion.findMany({
+      where: { tecnicoId: { in: tecnicoIds }, tipo: 'suspension', resueltaAt: null, hasta: { gt: ahora } },
+      select: { tecnicoId: true, hasta: true },
+    }),
+    prisma.tecnico.findMany({
+      where: { id: { in: tecnicoIds }, inhabilitarPendienteAt: { not: null } },
+      select: { id: true },
+    }),
+  ]);
   for (const f of filas) {
     if (!hasta.has(f.tecnicoId) || f.hasta > hasta.get(f.tecnicoId)) hasta.set(f.tecnicoId, f.hasta);
   }
+  porInhabilitar.forEach(t => hasta.set(t.id, null));
   return hasta;
 }
 

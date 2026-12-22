@@ -43,8 +43,8 @@ router.post('/', authenticate, soloRol('tecnico'), [
       throw new AppError('Cancelaste este trabajo, así que no puedes volver a postular', 409);
     }
 
-    const suspendidoHasta = (await tecnicosSuspendidos([tecnicoId])).get(tecnicoId);
-    if (suspendidoHasta) throw new AppError(mensajeSuspendido(suspendidoHasta), 409);
+    const suspendidos = await tecnicosSuspendidos([tecnicoId]);
+    if (suspendidos.has(tecnicoId)) throw new AppError(mensajeSuspendido(suspendidos.get(tecnicoId)), 409);
 
     const tieneRubro = await prisma.tecnicoRubro.findFirst({
       where: { tecnicoId, rubroId: solicitud.rubroId },

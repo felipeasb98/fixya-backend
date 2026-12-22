@@ -11,6 +11,7 @@ const { liberarPagosVencidos } = require('./services/liberarPagosService');
 const { revisarReembolsosAbiertos } = require('./services/reembolsosService');
 const { enviarAjustesSinRevision } = require('./services/ajustesService');
 const { liberarElegidosSinPago } = require('./services/plazoPagoService');
+const { inhabilitarPendientes } = require('./services/inhabilitacionService');
 const { errorHandler } = require('./middlewares/errorHandler');
 const { rateLimiter } = require('./middlewares/rateLimiter');
 
@@ -105,6 +106,9 @@ server.listen(PORT, () => {
   // Técnico elegido y sin pago pasado el plazo: queda libre
   liberarElegidosSinPago(io);
   setInterval(() => liberarElegidosSinPago(io), 60 * 1000);
+  // Técnico que soporte pidió inhabilitar al terminar sus trabajos
+  inhabilitarPendientes(io);
+  setInterval(() => inhabilitarPendientes(io), 60 * 1000);
 });
 
 module.exports = { app, server, io };

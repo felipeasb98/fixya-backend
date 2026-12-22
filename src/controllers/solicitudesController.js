@@ -126,9 +126,9 @@ exports.disponibles = async (req, res, next) => {
     });
     if (!tecnico) throw new AppError('Técnico no encontrado', 404);
 
-    // Suspendido no puede postular: no se le ofrecen trabajos
-    const suspendidoHasta = (await tecnicosSuspendidos([req.user.id])).get(req.user.id);
-    if (suspendidoHasta) return res.json({ solicitudes: [], suspendidoHasta });
+    // Suspendido (o por inhabilitarse) no puede postular: no se le ofrecen trabajos
+    const suspendidos = await tecnicosSuspendidos([req.user.id]);
+    if (suspendidos.has(req.user.id)) return res.json({ solicitudes: [], suspendidoHasta: suspendidos.get(req.user.id) });
 
     const rubroIds = tecnico.rubros.map(r => r.rubroId);
     const { lat, lng, radio = 15 } = req.query; // radio en km
@@ -378,10 +378,6 @@ exports.elegirTecnico = async (req, res, next) => {
     if ((await tecnicosSuspendidos([tecnicoId])).has(tecnicoId)) {
       throw new AppError('Ese técnico ya no está disponible. Elige a otro.', 409);
     }
-    // Soporte pudo inhabilitarlo después de que el cliente abrió la lista
-    const cuenta = await prisma.tecnico.findUnique({ where: { id: tecnicoId }, select: { activo: true } });
-    if (!cuenta?.activo) throw new AppError('Ese técnico ya no está disponible. Elige a otro.', 409);
-
     // Se revisa y se guarda con el pedido y el técnico bloqueados: dos clientes que eligen a la
     // vez al mismo técnico pasan de a uno, y un pedido recién cancelado o ya asignado no cambia
     const actualizada = await prisma.$transaction(async (tx) => {
@@ -392,6 +388,9 @@ exports.elegirTecnico = async (req, res, next) => {
       if (!['PENDIENTE', 'CON_POSTULANTES'].includes(vigente?.estado)) {
         throw new AppError('Esta solicitud ya no acepta cambios', 409);
       }
+      // Soporte pudo inhabilitarlo después de que el cliente abrió la lista
+      const cuenta = await tx.tecnico.findUnique({ where: { id: tecnicoId }, select: { activo: true } });
+      if (!cuenta?.activo) throw new AppError('Ese técnico ya no está disponible. Elige a otro.', 409);
       // Pudo tomar otro trabajo inmediato después de postular a este
       if (!solicitud.agendado && (await tecnicosOcupados([tecnicoId], tx)).has(tecnicoId)) {
         throw new AppError('Ese técnico acaba de tomar otro trabajo. Elige a otro.', 409);
