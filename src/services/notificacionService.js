@@ -12,8 +12,64 @@ const { desglosarPagoCliente } = require('../utils/helpers');
 const { tecnicosOcupados } = require('../utils/ocupado');
 const { tecnicosSuspendidos } = require('../utils/sanciones');
 const { requiereSec, secVigente } = require('../utils/sec');
+const { solicitudesVetadas } = require('../utils/vetos');
 
 
+
+// El aviso guardado de un trabajo. Cada técnico ve lo que él recibiría, nunca lo que paga el cliente
+function avisoDeTrabajo({ id, comisionPct }, solicitud) {
+  return {
+    destinoId: id,
+    destinoTipo: 'tecnico',
+    titulo: `Nuevo trabajo: ${solicitud.trabajo}`,
+    cuerpo: `${solicitud.urgencia === 'emergencia' ? '🚨 EMERGENCIA · ' : ''}$${desglosarPagoCliente(solicitud.totalEstimado, comisionPct ?? 10).alTecnico.toLocaleString('es-CL')} · ${solicitud.comuna || 'Sin ubicación'}`,
+    tipo: 'nueva_solicitud',
+    data: { solicitudId: solicitud.id },
+  };
+}
+
+// El técnico volvió a estar disponible: quedan en su lista los avisos de los pedidos sin
+// asignar que puede tomar y de los que no tiene aviso ni postulación. Mismas reglas que al
+// crearse un pedido; como mucho los 30 más recientes. Sin push: tiene la app en la mano.
+async function avisarTrabajosSinAsignar(tecnicoId) {
+  const t = await prisma.tecnico.findUnique({
+    where: { id: tecnicoId },
+    select: { id: true, activo: true, comisionPct: true, secVerificado: true, secVencimiento: true, rubros: { select: { rubroId: true } } },
+  });
+  if (!t?.activo || !t.rubros.length) return 0;
+  if ((await tecnicosSuspendidos([tecnicoId])).has(tecnicoId)) return 0;
+
+  const ocupado = (await tecnicosOcupados([tecnicoId])).has(tecnicoId);
+  const vetadas = await solicitudesVetadas(tecnicoId);
+  const previos = await prisma.notificacion.findMany({
+    where: { destinoId: tecnicoId, tipo: 'nueva_solicitud' },
+    select: { data: true },
+  });
+  const yaAvisadas = previos.map(a => a.data?.solicitudId).filter(Boolean);
+
+  let pedidos = await prisma.solicitud.findMany({
+    where: {
+      id: { notIn: [...vetadas, ...yaAvisadas] },
+      estado: { in: ['PENDIENTE', 'CON_POSTULANTES'] },
+      rubroId: { in: t.rubros.map(r => r.rubroId) },
+      postulaciones: { none: { tecnicoId } },
+      // Con un trabajo inmediato asignado solo puede tomar agendados
+      ...(ocupado && { agendado: true }),
+    },
+    include: { rubro: { select: { nombre: true } } },
+    orderBy: { createdAt: 'desc' },
+    take: 30,
+  });
+  pedidos = pedidos.filter(s => !requiereSec(s.trabajo, s.rubro?.nombre) || secVigente(t));
+  if (!pedidos.length) return 0;
+
+  const ahora = Date.now();
+  await prisma.notificacion.createMany({
+    // El pedido más nuevo queda arriba de la lista
+    data: pedidos.map((s, i) => ({ ...avisoDeTrabajo(t, s), createdAt: new Date(ahora - i) })),
+  });
+  return pedidos.length;
+}
 
 // ─────────────────────────────────────────────
 // Notificar a técnicos disponibles cuando
@@ -78,16 +134,8 @@ async function notificarTecnicos(io, solicitud, { excluirIds = [] } = {}) {
   });
 
   // Guardar notificación en BD para cada técnico
-  // Cada técnico ve lo que él recibiría, nunca lo que paga el cliente
   await prisma.notificacion.createMany({
-    data: tecnicos.map(({ id, comisionPct }) => ({
-      destinoId: id,
-      destinoTipo: 'tecnico',
-      titulo: `Nuevo trabajo: ${solicitud.trabajo}`,
-      cuerpo: `${solicitud.urgencia === 'emergencia' ? '🚨 EMERGENCIA · ' : ''}$${desglosarPagoCliente(solicitud.totalEstimado, comisionPct ?? 10).alTecnico.toLocaleString('es-CL')} · ${solicitud.comuna || 'Sin ubicación'}`,
-      tipo: 'nueva_solicitud',
-      data: { solicitudId: solicitud.id },
-    })),
+    data: tecnicos.map(t => avisoDeTrabajo(t, solicitud)),
   });
 
   // Push notifications (Firebase FCM)
@@ -258,4 +306,4 @@ async function actualizarAvisosDeTrabajo(solicitudId) {
   }
 }
 
-module.exports = { notificarTecnicos, notificarUsuario, notificarTecnico, notificarMensajeChat, actualizarAvisosDeTrabajo };
+module.exports = { notificarTecnicos, notificarUsuario, notificarTecnico, notificarMensajeChat, actualizarAvisosDeTrabajo, avisarTrabajosSinAsignar };

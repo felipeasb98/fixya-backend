@@ -13,6 +13,7 @@ const { estadoSec, fechaVencimientoSec } = require('../utils/sec');
 const { estadoSancion } = require('../utils/sanciones');
 const { BANCOS, TIPOS_CUENTA, soloDigitos } = require('../utils/cuentas');
 const { esTrabajoDe } = require('../services/socketService');
+const { avisarTrabajosSinAsignar } = require('../services/notificacionService');
 
 // Cuenta bancaria para la app: nunca el número completo, solo los últimos 4
 function cuentaParaApp({ banco, tipoCuenta, numeroCuenta, emailBanco }) {
@@ -145,11 +146,18 @@ router.patch('/perfil', authenticate, soloRol('tecnico'), [
     if (disponible !== undefined) data.pausadoAt = disponible ? null : new Date();
     if (fcmToken !== undefined) data.fcmToken = fcmToken;
 
+    // ¿Está volviendo a estar disponible? Se mira antes de cambiarlo
+    const volvio = disponible === true && !!(await prisma.tecnico.findUnique({
+      where: { id: req.user.id }, select: { pausadoAt: true },
+    }))?.pausadoAt;
+
     const { pausadoAt, ...tecnico } = await prisma.tecnico.update({
       where: { id: req.user.id },
       data,
       select: { id: true, nombre: true, pausadoAt: true, telefono: true, avatarUrl: true },
     });
+    // Los pedidos que siguen sin asignar quedan en sus avisos. Si falla, igual queda disponible
+    if (volvio) await avisarTrabajosSinAsignar(req.user.id).catch(err => console.error('[Avisos]', err.message));
     res.json({ tecnico: { ...tecnico, disponible: !pausadoAt } });
   } catch (err) { next(err); }
 });
