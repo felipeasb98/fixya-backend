@@ -36,7 +36,7 @@ router.get('/perfil', authenticate, soloRol('tecnico'), async (req, res, next) =
       where: { id: req.user.id },
       select: {
         id: true, nombre: true, email: true, telefono: true, avatarUrl: true, rut: true,
-        activo: true, disponible: true, ratingPromedio: true, totalRatings: true,
+        activo: true, pausadoAt: true, ratingPromedio: true, totalRatings: true,
         trabajosCompletados: true, comisionPct: true, plan: true,
         secCertificado: true, secVerificado: true, secVencimiento: true,
         secDocUrl: true, secEstado: true, secNumero: true, secMotivoRechazo: true, secRevisadoAt: true,
@@ -53,10 +53,11 @@ router.get('/perfil', authenticate, soloRol('tecnico'), async (req, res, next) =
       await prisma.tecnico.update({ where: { id: t.id }, data: { numeroCuenta: t.numeroCuenta } });
     }
 
-    const { banco, tipoCuenta, numeroCuenta, emailBanco, secDocUrl, secEstado, secNumero, secMotivoRechazo, secRevisadoAt, ...resto } = t;
+    const { banco, tipoCuenta, numeroCuenta, emailBanco, secDocUrl, secEstado, secNumero, secMotivoRechazo, secRevisadoAt, pausadoAt, ...resto } = t;
     res.json({
       tecnico: {
         ...resto,
+        disponible: !pausadoAt,
         cuentaBancaria: cuentaParaApp({ banco, tipoCuenta, numeroCuenta, emailBanco }),
         sec: estadoSec({ secDocUrl, secEstado, secNumero, secMotivoRechazo, secRevisadoAt, secVerificado: t.secVerificado, secVencimiento: t.secVencimiento }),
       },
@@ -127,6 +128,7 @@ router.patch('/perfil', authenticate, soloRol('tecnico'), [
   body('telefono').optional().customSanitizer(v => normalizarTelefono(v) || '').notEmpty().withMessage('Teléfono inválido. Ej: +56 9 1234 5678'),
   body('descripcion').optional().trim().isLength({ max: 500 }).withMessage('La descripción es demasiado larga (máximo 500 caracteres)'),
   body('avatarUrl').optional({ nullable: true }).custom(v => v === null || esUrlFotoPropia(v)).withMessage('Foto inválida'),
+  body('disponible').optional().isBoolean({ strict: true }).withMessage('Disponibilidad inválida'),
 ], async (req, res, next) => {
   try {
     const errors = validationResult(req);
@@ -140,15 +142,15 @@ router.patch('/perfil', authenticate, soloRol('tecnico'), [
     if (telefono !== undefined) data.telefono = telefono;
     if (avatarUrl !== undefined) data.avatarUrl = avatarUrl;
     if (descripcion !== undefined) data.descripcion = descripcion;
-    if (disponible !== undefined) data.disponible = disponible;
+    if (disponible !== undefined) data.pausadoAt = disponible ? null : new Date();
     if (fcmToken !== undefined) data.fcmToken = fcmToken;
 
-    const tecnico = await prisma.tecnico.update({
+    const { pausadoAt, ...tecnico } = await prisma.tecnico.update({
       where: { id: req.user.id },
       data,
-      select: { id: true, nombre: true, disponible: true, telefono: true, avatarUrl: true },
+      select: { id: true, nombre: true, pausadoAt: true, telefono: true, avatarUrl: true },
     });
-    res.json({ tecnico });
+    res.json({ tecnico: { ...tecnico, disponible: !pausadoAt } });
   } catch (err) { next(err); }
 });
 

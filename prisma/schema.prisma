@@ -65,7 +65,10 @@ model Tecnico {
   secRevisadoPorNombre String?
   secRevisadoAt       DateTime?
   activo              Boolean   @default(false)
-  disponible          Boolean   @default(false)
+  disponible          Boolean   @default(false) // ya no se lee: seguía a la app abierta/cerrada
+  // El técnico apagó "Disponible para trabajos": no se le avisan trabajos nuevos.
+  // null = los recibe, tenga o no la app abierta
+  pausadoAt           DateTime?
   comisionPct         Float     @default(10.0)
   plan                String    @default("normal")
   ratingPromedio      Float     @default(0)

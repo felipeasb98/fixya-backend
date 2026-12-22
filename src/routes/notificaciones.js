@@ -51,4 +51,15 @@ router.patch('/leer-todas', authenticate, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// DELETE /api/notificaciones/:id — La elimina su dueño (deslizándola en la app).
+// Si ya no existe responde igual: para la app el resultado es el mismo
+router.delete('/:id', authenticate, async (req, res, next) => {
+  try {
+    const { count } = await prisma.notificacion.deleteMany({
+      where: { id: req.params.id, destinoId: req.user.id },
+    });
+    res.json({ ok: true, eliminadas: count });
+  } catch (err) { next(err); }
+});
+
 module.exports = router;

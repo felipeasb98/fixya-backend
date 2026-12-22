@@ -128,21 +128,13 @@ function initSocket(io) {
       }
     });
 
-    // Toggle disponibilidad técnico
-    socket.on('tecnico:disponible', (disponible) => {
-      if (userRol !== 'tecnico') return;
-      updateTecnicoDisponible(userId, disponible);
-      socket.emit('tecnico:disponible:ok', { disponible });
-    });
-
+    // La disponibilidad ya no se toca desde el socket: conectarse o cerrar la app no la
+    // cambia. La cambia el técnico con su interruptor (PATCH /tecnicos/perfil).
     socket.on('disconnect', () => {
       const m = userRol === 'tecnico' ? connectedTecnicos : connectedUsers;
       if (m.has(userId)) {
         m.get(userId).delete(socket.id);
-        if (m.get(userId).size === 0) {
-          m.delete(userId);
-          if (userRol === 'tecnico') updateTecnicoDisponible(userId, false);
-        }
+        if (m.get(userId).size === 0) m.delete(userId);
       }
     });
   });
@@ -168,13 +160,6 @@ function updateTecnicoGPS(tecnicoId, lat, lng) {
   prisma.tecnico.update({
     where: { id: tecnicoId },
     data: { latitud: lat, longitud: lng, ubicacionAt: new Date() },
-  }).catch(() => {});
-}
-
-function updateTecnicoDisponible(tecnicoId, disponible) {
-  prisma.tecnico.update({
-    where: { id: tecnicoId },
-    data: { disponible },
   }).catch(() => {});
 }
 

@@ -434,7 +434,7 @@ exports.listarTecnicos = async (req, res, next) => {
       select: {
         id: true, nombre: true, email: true, telefono: true, rut: true,
         activo: true, inhabilitadoAt: true, inhabilitadoMotivo: true,
-        disponible: true, comisionPct: true, plan: true,
+        pausadoAt: true, comisionPct: true, plan: true,
         ratingPromedio: true, totalRatings: true, trabajosCompletados: true,
         secCertificado: true, secVerificado: true, createdAt: true,
         banco: true, tipoCuenta: true, numeroCuenta: true, fechaNacimiento: true,
@@ -449,8 +449,9 @@ exports.listarTecnicos = async (req, res, next) => {
     // El número de cuenta nunca sale en la lista: solo si tiene cuenta registrada.
     // La fecha de nacimiento, como la cédula, solo a administradores.
     res.json({
-      tecnicos: tecnicos.map(({ numeroCuenta, fechaNacimiento, ...t }) => ({
+      tecnicos: tecnicos.map(({ numeroCuenta, fechaNacimiento, pausadoAt, ...t }) => ({
         ...t, cuentaRegistrada: !!numeroCuenta,
+        disponible: t.activo && !pausadoAt,
         ...(req.user.esAdmin && { fechaNacimiento }),
         cedula: cedulas.filter(c => c.subidoPorId === t.id).map(c => c.id),
       })),

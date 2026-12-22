@@ -26,7 +26,9 @@ async function notificarTecnicos(io, solicitud, { excluirIds = [] } = {}) {
       // excluirIds: quienes cancelaron no reciben de vuelta el mismo trabajo
       id: { notIn: excluirIds },
       activo: true,
-      disponible: true,
+      // Lo decide su interruptor, no que tenga la app abierta: con la app cerrada igual
+      // queda el aviso guardado (y el push)
+      pausadoAt: null,
       rubros: { some: { rubroId: solicitud.rubroId } },
     },
     select: { id: true, fcmToken: true, latitud: true, longitud: true, comisionPct: true, secVerificado: true, secVencimiento: true },

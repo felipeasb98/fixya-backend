@@ -175,6 +175,10 @@ exports.login = async (req, res, next) => {
     const tokens = generateTokens({ id: entidad.id, rol });
     const perfil = { ...entidad };
     CAMPOS_PRIVADOS.forEach(c => delete perfil[c]);
+    if (rol === 'tecnico') {
+      perfil.disponible = !perfil.pausadoAt;
+      delete perfil.pausadoAt;
+    }
     res.json({ message: 'Login exitoso', rol, perfil, ...tokens });
   } catch (err) { next(err); }
 };
@@ -294,12 +298,16 @@ exports.me = async (req, res, next) => {
         where: { id },
         select: {
           id: true, nombre: true, email: true, telefono: true, avatarUrl: true,
-          activo: true, disponible: true, ratingPromedio: true, totalRatings: true,
+          activo: true, pausadoAt: true, ratingPromedio: true, totalRatings: true,
           trabajosCompletados: true, comisionPct: true, plan: true,
           secCertificado: true, secVerificado: true,
           rubros: { include: { rubro: true } }, createdAt: true,
         },
       });
+      if (perfil) {
+        const { pausadoAt, ...resto } = perfil;
+        perfil = { ...resto, disponible: !pausadoAt };
+      }
     }
     if (!perfil) throw new AppError('Usuario no encontrado', 404);
     res.json({ rol, perfil });
