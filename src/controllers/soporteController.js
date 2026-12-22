@@ -10,7 +10,7 @@ const { TIPOS_PRIVADOS } = require('../utils/documentos');
 const { tipoCancelacion, posibleArreglo, resumenPorTecnico } = require('../utils/cancelacion');
 const { VIGENTE_DESDE, esFalla } = require('../utils/sanciones');
 const { decidirSancion } = require('../services/sancionesService');
-const { notificarTecnico } = require('../services/notificacionService');
+const { notificarTecnico, avisarTrabajosSinAsignar } = require('../services/notificacionService');
 const { olvidarSesion } = require('../utils/sesiones');
 const { aplicarDecisionTarifa, aplicarResolucionDisputa } = require('./solicitudesController');
 
@@ -586,7 +586,7 @@ exports.habilitarTecnico = async (req, res, next) => {
   try {
     const t = await prisma.tecnico.findUnique({
       where: { id: req.params.id },
-      select: { id: true, activo: true, inhabilitadoAt: true, eliminadoAt: true },
+      select: { id: true, activo: true, inhabilitadoAt: true, pausadoAt: true, eliminadoAt: true },
     });
     if (!t || t.eliminadoAt) throw new AppError('Técnico no encontrado', 404);
     if (!t.inhabilitadoAt) {
@@ -594,6 +594,9 @@ exports.habilitarTecnico = async (req, res, next) => {
     }
 
     await prisma.tecnico.update({ where: { id: t.id }, data: { activo: true, inhabilitadoAt: null, inhabilitadoMotivo: null } });
+    // Si tenía el interruptor encendido vuelve a estar disponible: los pedidos sin asignar
+    // quedan en sus avisos. Si falla, igual queda habilitado
+    if (!t.pausadoAt) await avisarTrabajosSinAsignar(t.id).catch(err => console.error('[Avisos]', err.message));
     req.io?.to('tecnico:' + t.id).emit('notif:cuenta_cambio', {});
     console.log(`[AUDIT] soporte ${req.user.id} habilitó al técnico ${t.id}`);
     res.json({ message: 'Técnico habilitado: ya puede tomar trabajos' });
