@@ -291,16 +291,21 @@ function getFirebaseAdmin() {
   }
 }
 
-// Un pedido dejó de estar disponible (o volvió): quienes recibieron el aviso recargan su
-// lista para que desaparezca (o reaparezca) sin salir de la pantalla. La app actualiza las
-// notificaciones con cualquier evento "notif:"
+// Un pedido dejó de estar disponible (o volvió): los técnicos conectados de su rubro
+// recargan la lista de disponibles y los avisos, para que desaparezca (o reaparezca) sin
+// salir de la pantalla. Va a todos ellos y no solo a quienes guardan el aviso: también lo
+// ve en la lista quien borró el aviso o estaba apagado cuando entró el pedido
 async function actualizarAvisosDeTrabajo(solicitudId) {
   try {
-    const avisados = await prisma.notificacion.findMany({
-      where: { tipo: 'nueva_solicitud', data: { path: ['solicitudId'], equals: solicitudId } },
-      select: { destinoId: true },
+    const conectados = [...connectedTecnicos.keys()];
+    if (!conectados.length) return;
+    const pedido = await prisma.solicitud.findUnique({ where: { id: solicitudId }, select: { rubroId: true } });
+    if (!pedido) return;
+    const delRubro = await prisma.tecnicoRubro.findMany({
+      where: { rubroId: pedido.rubroId, tecnicoId: { in: conectados } },
+      select: { tecnicoId: true },
     });
-    avisados.forEach(a => emitirATecnico(a.destinoId, 'notif:trabajos_cambiaron', {}));
+    delRubro.forEach(t => emitirATecnico(t.tecnicoId, 'notif:trabajos_cambiaron', {}));
   } catch (err) {
     console.error('[Avisos] no se pudo avisar el cambio:', err.message);
   }
