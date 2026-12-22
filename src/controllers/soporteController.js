@@ -11,6 +11,7 @@ const { tipoCancelacion, posibleArreglo, resumenPorTecnico } = require('../utils
 const { VIGENTE_DESDE, esFalla } = require('../utils/sanciones');
 const { decidirSancion } = require('../services/sancionesService');
 const { notificarTecnico, avisarTrabajosSinAsignar } = require('../services/notificacionService');
+const { enviarEmailRegistroAprobado } = require('../services/emailService');
 const { olvidarSesion } = require('../utils/sesiones');
 const { aplicarDecisionTarifa, aplicarResolucionDisputa } = require('./solicitudesController');
 
@@ -508,7 +509,7 @@ exports.aprobarTecnico = async (req, res, next) => {
   try {
     const t = await prisma.tecnico.findUnique({
       where: { id: req.params.id },
-      select: { id: true, nombre: true, activo: true, inhabilitadoAt: true, eliminadoAt: true },
+      select: { id: true, nombre: true, email: true, activo: true, inhabilitadoAt: true, eliminadoAt: true },
     });
     if (!t || t.eliminadoAt) throw new AppError('Técnico no encontrado', 404);
     if (t.activo) throw new AppError('Este técnico ya está aprobado', 409);
@@ -516,6 +517,16 @@ exports.aprobarTecnico = async (req, res, next) => {
 
     await prisma.tecnico.update({ where: { id: t.id }, data: { activo: true } });
     console.log(`[AUDIT] soporte ${req.user.id} aprobó el registro del técnico ${t.id}`);
+
+    // Se le avisa por correo y queda en sus notificaciones. Si falla, igual queda aprobado
+    notificarTecnico(req.io, t.id, {
+      tipo: 'registro_aprobado',
+      titulo: 'Registro aprobado ✅',
+      cuerpo: 'Ya puedes ponerte disponible y recibir trabajos.',
+    }).catch((e) => console.warn('No se pudo guardar el aviso de aprobación:', e.message));
+    enviarEmailRegistroAprobado({ to: t.email, nombre: t.nombre })
+      .catch((e) => console.warn('No se pudo enviar el correo de aprobación:', e.message));
+
     res.json({ message: 'Técnico aprobado: ya puede ingresar' });
   } catch (err) { next(err); }
 };

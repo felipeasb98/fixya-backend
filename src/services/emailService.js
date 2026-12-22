@@ -50,4 +50,19 @@ async function enviarEmailResetPassword({ to, nombre, url, porBloqueo }) {
   });
 }
 
-module.exports = { enviarEmail, enviarEmailResetPassword };
+async function enviarEmailRegistroAprobado({ to, nombre }) {
+  const url = `${process.env.FRONTEND_APP_URL || 'https://felipeasb98.github.io/fixya-app'}/app.html`;
+  const html = `
+    <div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;color:#1a1a1a;">
+      <h2 style="margin-bottom:4px;">FixYa</h2>
+      <p>Hola ${escaparHtml(nombre)},</p>
+      <p>Revisamos tus datos y tu cuenta de técnico quedó aprobada. Ya puedes ingresar y recibir trabajos.</p>
+      <p style="margin:24px 0;">
+        <a href="${url}" style="background:#00E5A0;color:#05120A;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:bold;">Ingresar a FixYa</a>
+      </p>
+    </div>`;
+
+  return enviarEmail({ to, subject: 'Tu registro en FixYa fue aprobado', html });
+}
+
+module.exports = { enviarEmail, enviarEmailResetPassword, enviarEmailRegistroAprobado };
