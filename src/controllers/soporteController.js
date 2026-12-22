@@ -298,10 +298,20 @@ exports.resolverDisputa = async (req, res, next) => {
 exports.listarCancelaciones = async (req, res, next) => {
   try {
     const hace30Dias = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    const [filas, recientes, sanciones] = await Promise.all([
+    const [filas, recientes, sanciones, devoluciones] = await Promise.all([
       prisma.cancelacion.findMany({ orderBy: { createdAt: 'desc' }, take: 200 }),
       prisma.cancelacion.findMany({ where: { createdAt: { gte: hace30Dias }, tecnicoId: { not: null } } }),
       prisma.sancion.findMany({ orderBy: { createdAt: 'desc' }, take: 500 }),
+      // Devoluciones que Flow no ha completado: la plata todavía no le llega al cliente
+      prisma.pago.findMany({
+        where: { reembolsoEstado: { in: ['created', 'accepted', 'rejected', 'canceled'] } },
+        orderBy: { updatedAt: 'desc' },
+        take: 100,
+        select: {
+          id: true, reembolsoEstado: true, reembolsoMonto: true, updatedAt: true,
+          solicitud: { select: { id: true, codigo: true, trabajo: true, usuario: { select: { nombre: true, email: true } } } },
+        },
+      }),
     ]);
     const ids = (campo) => [...new Set([...filas, ...recientes].map(f => f[campo]).filter(Boolean))];
     const [solicitudes, tecnicos] = await Promise.all([
@@ -355,6 +365,17 @@ exports.listarCancelaciones = async (req, res, next) => {
         tecnico: nombre.get(f.tecnicoId),
       })),
       tecnicos: conSanciones,
+      devoluciones: devoluciones.map(d => ({
+        id: d.id,
+        estado: d.reembolsoEstado,
+        monto: d.reembolsoMonto,
+        actualizada: d.updatedAt,
+        solicitudId: d.solicitud?.id,
+        codigo: d.solicitud?.codigo,
+        trabajo: d.solicitud?.trabajo,
+        cliente: d.solicitud?.usuario?.nombre,
+        email: d.solicitud?.usuario?.email,
+      })),
     });
   } catch (err) { next(err); }
 };
