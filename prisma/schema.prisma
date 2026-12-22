@@ -199,6 +199,9 @@ model Solicitud {
   pagos         Pago[]
   rating        Rating?
 
+  @@index([usuarioId, createdAt])
+  @@index([tecnicoId, estado])
+  @@index([estado, rubroId])
   @@map("solicitudes")
 }
 
@@ -227,6 +230,7 @@ model Postulacion {
   createdAt   DateTime  @default(now())
 
   @@unique([solicitudId, tecnicoId])
+  @@index([tecnicoId])
   @@map("postulaciones")
 }
 
@@ -259,6 +263,9 @@ model Pago {
   createdAt     DateTime   @default(now())
   updatedAt     DateTime   @updatedAt
 
+  @@index([solicitudId])
+  @@index([tecnicoId, estado])
+  @@index([estado])
   @@map("pagos")
 }
 
@@ -279,6 +286,8 @@ model Cancelacion {
   ubicacionAt      DateTime? // de cuándo es esa ubicación
   createdAt        DateTime @default(now())
 
+  @@index([tecnicoId, createdAt])
+  @@index([createdAt])
   @@map("cancelaciones")
 }
 
@@ -321,6 +330,7 @@ model Rating {
   tecnicoRef        Tecnico   @relation("RatingAlTecnico", fields: [tecnicoId], references: [id])
   createdAt         DateTime  @default(now())
 
+  @@index([tecnicoId])
   @@map("ratings")
 }
 
@@ -335,6 +345,7 @@ model Notificacion {
   data        Json?
   createdAt   DateTime @default(now())
 
+  @@index([destinoId, createdAt])
   @@map("notificaciones")
 }
 
