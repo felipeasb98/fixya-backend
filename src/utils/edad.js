@@ -1,15 +1,9 @@
 // Solo se registran mayores de edad (clientes y técnicos).
 const { AppError } = require('./AppError');
+// Con la fecha UTC del servidor, quien cumple 18 mañana pasaría desde esta noche
+const { hoyEnChile } = require('./fechaChile');
 
 const EDAD_MINIMA = 18;
-
-// Fecha de hoy en Chile (YYYY-MM-DD). El servidor corre en UTC: con su fecha,
-// quien cumple 18 mañana pasaría desde esta noche.
-function hoyEnChile(ahora) {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Santiago', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).format(ahora);
-}
 
 // La fecha de nacimiento del registro (YYYY-MM-DD, como la entrega el campo de fecha).
 // Devuelve el Date a guardar; lanza si falta, no es una fecha real o es menor de edad.

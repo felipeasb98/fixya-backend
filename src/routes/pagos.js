@@ -14,6 +14,7 @@ const {
 const { revisarReembolso } = require('../services/reembolsosService');
 const { tarjetaDe, registrarPagoConfirmado, prepararPagoAdicional, cobrarConTarjeta } = require('../services/cobrosService');
 const { pagarAntesDe } = require('../utils/plazos');
+const { inicioHoyYSemana } = require('../utils/fechaChile');
 
 // ─────────────────────────────────────────────────────────────
 // POST /api/pagos/iniciar
@@ -332,11 +333,7 @@ router.get('/historial', authenticate, async (req, res, next) => {
     // se le cobró al cliente (monto) — mismo criterio que en el frontend.
     const montoDe = (p) => (rol === 'tecnico' ? p.montoTecnico : p.monto);
 
-    const ahora = new Date();
-    const inicioHoy = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate());
-    const diaSemana = inicioHoy.getDay(); // 0 = domingo
-    const inicioSemana = new Date(inicioHoy);
-    inicioSemana.setDate(inicioHoy.getDate() - (diaSemana === 0 ? 6 : diaSemana - 1));
+    const { hoy: inicioHoy, semana: inicioSemana } = inicioHoyYSemana();
 
     // Lo reembolsado no cuenta como trabajo cobrado
     // Cuenta igual lo que confirmó el cliente y lo que se confirmó solo por plazo
@@ -347,13 +344,18 @@ router.get('/historial', authenticate, async (req, res, next) => {
     });
     const confirmadosHoy = confirmadoDesde(inicioHoy);
     const confirmadosSemana = confirmadoDesde(inicioSemana);
+    // El cargo de visita es plata del técnico aunque el trabajo no se haya hecho: suma en
+    // la semana, pero no cuenta como trabajo de hoy
+    const visitasSemana = rol === 'tecnico'
+      ? pagos.filter(p => p.tipo === 'cargo_visita' && p.estado === 'LIBERADO' && p.liberadoAt && p.liberadoAt >= inicioSemana)
+      : [];
     const pendientes = pagos.filter(p => p.estado === 'EN_ESCROW');
     const liberados = pagos.filter(p => p.estado === 'LIBERADO');
 
     const resumen = {
       totalGanado:    liberados.reduce((s, p) => s + montoDe(p), 0),
       hoy:            { count: confirmadosHoy.length, monto: confirmadosHoy.reduce((s, p) => s + montoDe(p), 0) },
-      semana:         { monto: confirmadosSemana.reduce((s, p) => s + montoDe(p), 0) },
+      semana:         { monto: [...confirmadosSemana, ...visitasSemana].reduce((s, p) => s + montoDe(p), 0) },
       pendientes:     { count: pendientes.length, monto: pendientes.reduce((s, p) => s + montoDe(p), 0) },
       totalPendiente: pendientes.reduce((s, p) => s + montoDe(p), 0),
     };
