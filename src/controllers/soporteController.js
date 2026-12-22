@@ -11,7 +11,7 @@ const { tipoCancelacion, posibleArreglo, resumenPorTecnico } = require('../utils
 const { VIGENTE_DESDE, esFalla } = require('../utils/sanciones');
 const { decidirSancion } = require('../services/sancionesService');
 const { notificarTecnico } = require('../services/notificacionService');
-const { TRABAJOS_EN_CURSO, cerrarAccesoTecnico, borrarOfertasAbiertas, inhabilitar } = require('../services/inhabilitacionService');
+const { olvidarSesion } = require('../utils/sesiones');
 const { aplicarDecisionTarifa, aplicarResolucionDisputa } = require('./solicitudesController');
 
 const MAX_INTENTOS_LOGIN = 5;
@@ -433,7 +433,7 @@ exports.listarTecnicos = async (req, res, next) => {
       orderBy: { createdAt: 'desc' },
       select: {
         id: true, nombre: true, email: true, telefono: true, rut: true,
-        activo: true, inhabilitadoAt: true, inhabilitadoMotivo: true, inhabilitarPendienteAt: true,
+        activo: true, inhabilitadoAt: true, inhabilitadoMotivo: true,
         pausadoAt: true, comisionPct: true, plan: true,
         ratingPromedio: true, totalRatings: true, trabajosCompletados: true,
         secCertificado: true, secVerificado: true, createdAt: true,
@@ -451,7 +451,7 @@ exports.listarTecnicos = async (req, res, next) => {
     res.json({
       tecnicos: tecnicos.map(({ numeroCuenta, fechaNacimiento, pausadoAt, ...t }) => ({
         ...t, cuentaRegistrada: !!numeroCuenta,
-        disponible: t.activo && !pausadoAt,
+        disponible: t.activo && !t.inhabilitadoAt && !pausadoAt,
         ...(req.user.esAdmin && { fechaNacimiento }),
         cedula: cedulas.filter(c => c.subidoPorId === t.id).map(c => c.id),
       })),
@@ -502,6 +502,7 @@ exports.aprobarTecnico = async (req, res, next) => {
 // ─────────────────────────────────────────────
 // Inhabilitar, habilitar y eliminar técnicos (solo administradores)
 // ─────────────────────────────────────────────
+const TRABAJOS_EN_CURSO = ['CONFIRMADO', 'EN_CAMINO', 'EN_TRABAJO'];
 const TRABAJOS_SIN_RESOLVER = [...TRABAJOS_EN_CURSO, 'ESPERANDO_CONF', 'DISPUTADO'];
 const NOMBRE_ELIMINADO = 'Técnico eliminado';
 
@@ -528,14 +529,20 @@ async function impactoDe(tecnicoId) {
   };
 }
 
+// Cierra lo que el técnico tenga abierto: las sesiones (API, renovación y socket) dejan de valer
+function cerrarAccesoTecnico(req, id) {
+  olvidarSesion('tecnico', id);
+  req.io?.in('tecnico:' + id).disconnectSockets(true);
+}
+
 exports.impactoTecnico = async (req, res, next) => {
   try {
     const t = await prisma.tecnico.findUnique({
       where: { id: req.params.id },
-      select: { id: true, nombre: true, activo: true, inhabilitadoAt: true, inhabilitarPendienteAt: true, eliminadoAt: true },
+      select: { id: true, nombre: true, activo: true, inhabilitadoAt: true, eliminadoAt: true },
     });
     if (!t || t.eliminadoAt) throw new AppError('Técnico no encontrado', 404);
-    res.json({ nombre: t.nombre, activo: t.activo, inhabilitado: !!t.inhabilitadoAt, programado: !!t.inhabilitarPendienteAt, ...(await impactoDe(t.id)) });
+    res.json({ nombre: t.nombre, activo: t.activo, inhabilitado: !!t.inhabilitadoAt, ...(await impactoDe(t.id)) });
   } catch (err) { next(err); }
 };
 
@@ -546,31 +553,32 @@ exports.inhabilitarTecnico = async (req, res, next) => {
 
     const t = await prisma.tecnico.findUnique({
       where: { id: req.params.id },
-      select: { id: true, activo: true, inhabilitarPendienteAt: true, eliminadoAt: true },
+      select: { id: true, activo: true, inhabilitadoAt: true, eliminadoAt: true },
     });
     if (!t || t.eliminadoAt) throw new AppError('Técnico no encontrado', 404);
-    if (!t.activo) throw new AppError('Este técnico no está activo: ya está inhabilitado o espera la aprobación de su registro', 409);
-    if (t.inhabilitarPendienteAt) throw new AppError('Este técnico ya se inhabilitará cuando termine sus trabajos', 409);
+    if (t.inhabilitadoAt) throw new AppError('Este técnico ya está inhabilitado', 409);
+    if (!t.activo) throw new AppError('Este técnico espera la aprobación de su registro', 409);
 
-    // Con trabajos en curso queda programado: termina los que tiene y después se inhabilita
-    const { enCurso } = await impactoDe(t.id);
-    if (enCurso.length) {
-      await prisma.tecnico.update({
+    // Sigue pudiendo ingresar (ver sus pagos, corregir su cuenta, terminar lo asignado), pero
+    // no ponerse disponible ni tomar trabajos nuevos
+    await prisma.$transaction([
+      prisma.tecnico.update({
         where: { id: t.id },
-        data: { inhabilitarPendienteAt: new Date(), inhabilitadoMotivo: req.body.motivo },
-      });
-      await borrarOfertasAbiertas(t.id);
-      req.io?.to('tecnico:' + t.id).emit('notif:trabajos_cambiaron', {}); // ya no se le ofrecen trabajos
-      console.log(`[AUDIT] soporte ${req.user.id} programó inhabilitar al técnico ${t.id} (${enCurso.length} trabajo(s) en curso): ${req.body.motivo}`);
-      return res.json({
-        message: `Se inhabilitará cuando termine sus trabajos en curso (${enCurso.join(', ')}). Desde ahora no recibe trabajos nuevos.`,
-        programado: true, enCurso,
-      });
-    }
-
-    await inhabilitar(req.io, t.id, req.body.motivo);
-    console.log(`[AUDIT] soporte ${req.user.id} inhabilitó al técnico ${t.id}: ${req.body.motivo}`);
-    res.json({ message: 'Técnico inhabilitado', enCurso });
+        data: { inhabilitadoAt: new Date(), inhabilitadoMotivo: req.body.motivo },
+      }),
+      // Sus ofertas abiertas dejan de mostrarse: el cliente ya no puede elegirlo
+      prisma.postulacion.deleteMany({
+        where: { tecnicoId: t.id, estado: 'pendiente', solicitud: { estado: { in: ['PENDIENTE', 'CON_POSTULANTES'] } } },
+      }),
+    ]);
+    const { enCurso } = await impactoDe(t.id);
+    req.io?.to('tecnico:' + t.id).emit('notif:cuenta_cambio', {}); // su app muestra el estado nuevo
+    console.log(`[AUDIT] soporte ${req.user.id} inhabilitó al técnico ${t.id}${enCurso.length ? ` con ${enCurso.length} trabajo(s) en curso` : ''}: ${req.body.motivo}`);
+    res.json({
+      message: 'Técnico inhabilitado: puede ingresar, pero no ponerse disponible ni tomar trabajos nuevos.'
+        + (enCurso.length ? ` Debe terminar sus trabajos en curso (${enCurso.join(', ')}).` : ''),
+      enCurso,
+    });
   } catch (err) { next(err); }
 };
 
@@ -578,22 +586,17 @@ exports.habilitarTecnico = async (req, res, next) => {
   try {
     const t = await prisma.tecnico.findUnique({
       where: { id: req.params.id },
-      select: { id: true, activo: true, inhabilitadoAt: true, inhabilitarPendienteAt: true, eliminadoAt: true },
+      select: { id: true, activo: true, inhabilitadoAt: true, eliminadoAt: true },
     });
     if (!t || t.eliminadoAt) throw new AppError('Técnico no encontrado', 404);
-    // Todavía terminando sus trabajos: se anula la inhabilitación programada
-    if (t.activo && t.inhabilitarPendienteAt) {
-      await prisma.tecnico.update({ where: { id: t.id }, data: { inhabilitarPendienteAt: null, inhabilitadoMotivo: null } });
-      req.io?.to('tecnico:' + t.id).emit('notif:trabajos_cambiaron', {});
-      console.log(`[AUDIT] soporte ${req.user.id} anuló la inhabilitación programada del técnico ${t.id}`);
-      return res.json({ message: 'Inhabilitación anulada: sigue activo' });
+    if (!t.inhabilitadoAt) {
+      throw new AppError(t.activo ? 'Este técnico ya está activo' : 'Este técnico espera la aprobación de su registro: usa «Aprobar registro»', 409);
     }
-    if (t.activo) throw new AppError('Este técnico ya está activo', 409);
-    if (!t.inhabilitadoAt) throw new AppError('Este técnico espera la aprobación de su registro: usa «Aprobar registro»', 409);
 
     await prisma.tecnico.update({ where: { id: t.id }, data: { activo: true, inhabilitadoAt: null, inhabilitadoMotivo: null } });
+    req.io?.to('tecnico:' + t.id).emit('notif:cuenta_cambio', {});
     console.log(`[AUDIT] soporte ${req.user.id} habilitó al técnico ${t.id}`);
-    res.json({ message: 'Técnico habilitado: ya puede ingresar' });
+    res.json({ message: 'Técnico habilitado: ya puede tomar trabajos' });
   } catch (err) { next(err); }
 };
 
@@ -605,10 +608,10 @@ exports.eliminarTecnico = async (req, res, next) => {
   try {
     const t = await prisma.tecnico.findUnique({
       where: { id: req.params.id },
-      select: { id: true, activo: true, eliminadoAt: true },
+      select: { id: true, activo: true, inhabilitadoAt: true, eliminadoAt: true },
     });
     if (!t || t.eliminadoAt) throw new AppError('Técnico no encontrado', 404);
-    if (t.activo) throw new AppError('Inhabilita al técnico antes de eliminarlo', 409);
+    if (t.activo && !t.inhabilitadoAt) throw new AppError('Inhabilita al técnico antes de eliminarlo', 409);
 
     const imp = await impactoDe(t.id);
     if (imp.sinResolver.length) {
@@ -659,7 +662,7 @@ exports.eliminarTecnico = async (req, res, next) => {
         }),
       ]);
     }
-    cerrarAccesoTecnico(req.io, t.id);
+    cerrarAccesoTecnico(req, t.id);
     console.log(`[AUDIT] soporte ${req.user.id} eliminó al técnico ${t.id} (${modo})`);
     res.json({ message: modo === 'borrado' ? 'Técnico eliminado' : 'Técnico eliminado: se conserva su historial sin datos personales', modo });
   } catch (err) { next(err); }
@@ -826,7 +829,7 @@ exports.dashboard = async (req, res, next) => {
       revisionesPendientes,
     ] = await Promise.all([
       prisma.solicitud.count({ where: { estado: { notIn: ['COMPLETADO', 'CANCELADO'] } } }),
-      prisma.tecnico.count({ where: { activo: true } }),
+      prisma.tecnico.count({ where: { activo: true, inhabilitadoAt: null } }),
       prisma.usuario.count(),
       prisma.solicitud.count({ where: { modTarifaEstado: 'pendiente_revision' } }),
       prisma.solicitud.count({ where: { disputaEstado: 'abierta' } }),

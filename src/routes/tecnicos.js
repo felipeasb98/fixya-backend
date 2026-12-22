@@ -10,7 +10,7 @@ const { AppError } = require('../utils/AppError');
 const { cifrar, descifrar, estaCifrado } = require('../utils/cifrado');
 const { normalizarTelefono, esUrlFotoPropia } = require('../utils/helpers');
 const { estadoSec, fechaVencimientoSec } = require('../utils/sec');
-const { estadoSancion } = require('../utils/sanciones');
+const { estadoSancion, MSJ_INHABILITADO } = require('../utils/sanciones');
 const { BANCOS, TIPOS_CUENTA, soloDigitos } = require('../utils/cuentas');
 const { esTrabajoDe } = require('../services/socketService');
 const { avisarTrabajosSinAsignar } = require('../services/notificacionService');
@@ -37,7 +37,7 @@ router.get('/perfil', authenticate, soloRol('tecnico'), async (req, res, next) =
       where: { id: req.user.id },
       select: {
         id: true, nombre: true, email: true, telefono: true, avatarUrl: true, rut: true,
-        activo: true, pausadoAt: true, ratingPromedio: true, totalRatings: true,
+        activo: true, pausadoAt: true, inhabilitadoAt: true, ratingPromedio: true, totalRatings: true,
         trabajosCompletados: true, comisionPct: true, plan: true,
         secCertificado: true, secVerificado: true, secVencimiento: true,
         secDocUrl: true, secEstado: true, secNumero: true, secMotivoRechazo: true, secRevisadoAt: true,
@@ -54,11 +54,11 @@ router.get('/perfil', authenticate, soloRol('tecnico'), async (req, res, next) =
       await prisma.tecnico.update({ where: { id: t.id }, data: { numeroCuenta: t.numeroCuenta } });
     }
 
-    const { banco, tipoCuenta, numeroCuenta, emailBanco, secDocUrl, secEstado, secNumero, secMotivoRechazo, secRevisadoAt, pausadoAt, ...resto } = t;
+    const { banco, tipoCuenta, numeroCuenta, emailBanco, secDocUrl, secEstado, secNumero, secMotivoRechazo, secRevisadoAt, pausadoAt, inhabilitadoAt, ...resto } = t;
     res.json({
       tecnico: {
         ...resto,
-        disponible: !pausadoAt,
+        disponible: !pausadoAt && !inhabilitadoAt,
         cuentaBancaria: cuentaParaApp({ banco, tipoCuenta, numeroCuenta, emailBanco }),
         sec: estadoSec({ secDocUrl, secEstado, secNumero, secMotivoRechazo, secRevisadoAt, secVerificado: t.secVerificado, secVencimiento: t.secVencimiento }),
       },
@@ -147,18 +147,21 @@ router.patch('/perfil', authenticate, soloRol('tecnico'), [
     if (fcmToken !== undefined) data.fcmToken = fcmToken;
 
     // ¿Está volviendo a estar disponible? Se mira antes de cambiarlo
-    const volvio = disponible === true && !!(await prisma.tecnico.findUnique({
-      where: { id: req.user.id }, select: { pausadoAt: true },
-    }))?.pausadoAt;
+    const antes = disponible === true ? await prisma.tecnico.findUnique({
+      where: { id: req.user.id }, select: { pausadoAt: true, inhabilitadoAt: true },
+    }) : null;
+    // Inhabilitado puede entrar a su cuenta, pero no ponerse disponible
+    if (antes?.inhabilitadoAt) throw new AppError(MSJ_INHABILITADO, 409);
+    const volvio = !!antes?.pausadoAt;
 
-    const { pausadoAt, ...tecnico } = await prisma.tecnico.update({
+    const { pausadoAt, inhabilitadoAt, ...tecnico } = await prisma.tecnico.update({
       where: { id: req.user.id },
       data,
-      select: { id: true, nombre: true, pausadoAt: true, telefono: true, avatarUrl: true },
+      select: { id: true, nombre: true, pausadoAt: true, inhabilitadoAt: true, telefono: true, avatarUrl: true },
     });
     // Los pedidos que siguen sin asignar quedan en sus avisos. Si falla, igual queda disponible
     if (volvio) await avisarTrabajosSinAsignar(req.user.id).catch(err => console.error('[Avisos]', err.message));
-    res.json({ tecnico: { ...tecnico, disponible: !pausadoAt } });
+    res.json({ tecnico: { ...tecnico, disponible: !pausadoAt && !inhabilitadoAt } });
   } catch (err) { next(err); }
 });
 
@@ -198,7 +201,7 @@ router.patch('/gps', authenticate, soloRol('tecnico'), [
 router.get('/:id', authenticate, async (req, res, next) => {
   try {
     const tecnico = await prisma.tecnico.findFirst({
-      where: { id: req.params.id, activo: true, eliminadoAt: null },
+      where: { id: req.params.id, activo: true, inhabilitadoAt: null, eliminadoAt: null },
       select: {
         id: true, nombre: true, avatarUrl: true,
         ratingPromedio: true, totalRatings: true,

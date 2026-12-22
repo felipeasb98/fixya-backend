@@ -18,7 +18,7 @@ const MAX_INTENTOS_LOGIN = 5;
 const RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
 // numeroCuenta: la cuenta bancaria del técnico no sale en el login (a la app solo llegan los
 // últimos 4 dígitos, por GET /tecnicos/perfil); antes iba entera y quedaba en el navegador.
-const CAMPOS_PRIVADOS = ['passwordHash', 'intentosFallidos', 'bloqueadoAt', 'resetTokenHash', 'resetTokenExp', 'sesionesDesde', 'fechaNacimiento', 'numeroCuenta', 'flowCustomerId'];
+const CAMPOS_PRIVADOS = ['passwordHash', 'intentosFallidos', 'bloqueadoAt', 'resetTokenHash', 'resetTokenExp', 'sesionesDesde', 'fechaNacimiento', 'numeroCuenta', 'flowCustomerId', 'inhabilitadoMotivo', 'inhabilitarPendienteAt'];
 
 const modeloPorRol = (rol) => (rol === 'usuario' ? prisma.usuario : prisma.tecnico);
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
@@ -136,11 +136,8 @@ exports.login = async (req, res, next) => {
     } else {
       entidad = await prisma.tecnico.findUnique({ where: { email } });
       if (entidad && entidad.eliminadoAt) entidad = null; // cuenta eliminada: como si no existiera
-      if (entidad && !entidad.activo) {
-        throw new AppError(entidad.inhabilitadoAt
-          ? 'Tu cuenta está inhabilitada. Escribe a soporte para más información.'
-          : 'Tu cuenta esta pendiente de verificacion.', 403);
-      }
+      // Un inhabilitado sí puede ingresar (no puede ponerse disponible ni tomar trabajos)
+      if (entidad && !entidad.activo) throw new AppError('Tu cuenta esta pendiente de verificacion.', 403);
     }
 
     if (!entidad) throw new AppError('Credenciales incorrectas', 401);
@@ -176,8 +173,9 @@ exports.login = async (req, res, next) => {
     const perfil = { ...entidad };
     CAMPOS_PRIVADOS.forEach(c => delete perfil[c]);
     if (rol === 'tecnico') {
-      perfil.disponible = !perfil.pausadoAt;
+      perfil.disponible = !perfil.pausadoAt && !perfil.inhabilitadoAt;
       delete perfil.pausadoAt;
+      delete perfil.inhabilitadoAt;
     }
     res.json({ message: 'Login exitoso', rol, perfil, ...tokens });
   } catch (err) { next(err); }
@@ -298,15 +296,15 @@ exports.me = async (req, res, next) => {
         where: { id },
         select: {
           id: true, nombre: true, email: true, telefono: true, avatarUrl: true,
-          activo: true, pausadoAt: true, ratingPromedio: true, totalRatings: true,
+          activo: true, pausadoAt: true, inhabilitadoAt: true, ratingPromedio: true, totalRatings: true,
           trabajosCompletados: true, comisionPct: true, plan: true,
           secCertificado: true, secVerificado: true,
           rubros: { include: { rubro: true } }, createdAt: true,
         },
       });
       if (perfil) {
-        const { pausadoAt, ...resto } = perfil;
-        perfil = { ...resto, disponible: !pausadoAt };
+        const { pausadoAt, inhabilitadoAt, ...resto } = perfil;
+        perfil = { ...resto, disponible: !pausadoAt && !inhabilitadoAt };
       }
     }
     if (!perfil) throw new AppError('Usuario no encontrado', 404);

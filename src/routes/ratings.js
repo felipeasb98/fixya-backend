@@ -69,7 +69,7 @@ router.post('/', authenticate, [
 router.get('/tecnico/:id', authenticate, async (req, res, next) => {
   try {
     const visible = await prisma.tecnico.findFirst({
-      where: { id: req.params.id, activo: true, eliminadoAt: null }, select: { id: true },
+      where: { id: req.params.id, activo: true, inhabilitadoAt: null, eliminadoAt: null }, select: { id: true },
     });
     if (!visible) throw new AppError('Técnico no encontrado', 404);
 

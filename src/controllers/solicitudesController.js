@@ -389,8 +389,8 @@ exports.elegirTecnico = async (req, res, next) => {
         throw new AppError('Esta solicitud ya no acepta cambios', 409);
       }
       // Soporte pudo inhabilitarlo después de que el cliente abrió la lista
-      const cuenta = await tx.tecnico.findUnique({ where: { id: tecnicoId }, select: { activo: true } });
-      if (!cuenta?.activo) throw new AppError('Ese técnico ya no está disponible. Elige a otro.', 409);
+      const cuenta = await tx.tecnico.findUnique({ where: { id: tecnicoId }, select: { activo: true, inhabilitadoAt: true } });
+      if (!cuenta?.activo || cuenta.inhabilitadoAt) throw new AppError('Ese técnico ya no está disponible. Elige a otro.', 409);
       // Pudo tomar otro trabajo inmediato después de postular a este
       if (!solicitud.agendado && (await tecnicosOcupados([tecnicoId], tx)).has(tecnicoId)) {
         throw new AppError('Ese técnico acaba de tomar otro trabajo. Elige a otro.', 409);

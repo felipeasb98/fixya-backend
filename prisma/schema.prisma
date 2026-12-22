@@ -84,10 +84,11 @@ model Tecnico {
   resetTokenExp       DateTime?
   // Al cambiar la contraseña: los tokens emitidos antes dejan de valer (utils/sesiones.js)
   sesionesDesde       DateTime?
-  // Soporte lo inhabilitó: no puede ingresar ni recibir trabajos (se puede habilitar de nuevo)
+  // Soporte lo inhabilitó: puede ingresar, pero no ponerse disponible ni tomar trabajos
+  // nuevos (se puede habilitar de nuevo). El motivo es interno: no se le envía
   inhabilitadoAt      DateTime?
   inhabilitadoMotivo  String?
-  // Soporte pidió inhabilitarlo con trabajos en curso: se hace cuando los termine
+  // Sin uso (no borrar la columna: el despliegue hace "prisma db push")
   inhabilitarPendienteAt DateTime?
   // Soporte lo eliminó: se borraron sus datos personales y queda solo el historial de trabajos y pagos
   eliminadoAt         DateTime?
