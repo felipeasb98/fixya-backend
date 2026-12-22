@@ -243,4 +243,19 @@ function getFirebaseAdmin() {
   }
 }
 
-module.exports = { notificarTecnicos, notificarUsuario, notificarTecnico, notificarMensajeChat };
+// Un pedido dejó de estar disponible (o volvió): quienes recibieron el aviso recargan su
+// lista para que desaparezca (o reaparezca) sin salir de la pantalla. La app actualiza las
+// notificaciones con cualquier evento "notif:"
+async function actualizarAvisosDeTrabajo(solicitudId) {
+  try {
+    const avisados = await prisma.notificacion.findMany({
+      where: { tipo: 'nueva_solicitud', data: { path: ['solicitudId'], equals: solicitudId } },
+      select: { destinoId: true },
+    });
+    avisados.forEach(a => emitirATecnico(a.destinoId, 'notif:trabajos_cambiaron', {}));
+  } catch (err) {
+    console.error('[Avisos] no se pudo avisar el cambio:', err.message);
+  }
+}
+
+module.exports = { notificarTecnicos, notificarUsuario, notificarTecnico, notificarMensajeChat, actualizarAvisosDeTrabajo };

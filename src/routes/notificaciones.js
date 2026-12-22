@@ -4,6 +4,7 @@ const router = express.Router();
 
 const { authenticate } = require('../middlewares/authenticate');
 const { AppError } = require('../utils/AppError');
+const { revisarAvisosDeTrabajo } = require('../utils/avisosTrabajo');
 
 
 
@@ -14,15 +15,22 @@ router.get('/', authenticate, async (req, res, next) => {
     const pagina = Math.max(parseInt(req.query.page) || 1, 1);
     const limite = Math.min(Math.max(parseInt(req.query.limit) || 20, 1), 100);
 
+    // Los avisos de "Nuevo trabajo" de pedidos que ya no se pueden tomar se borran u ocultan.
+    // Si la revisión falla, igual se muestra la lista
+    const ocultos = req.user.rol === 'tecnico'
+      ? await revisarAvisosDeTrabajo(req.user.id).catch(err => { console.error('[Avisos]', err.message); return []; })
+      : [];
+    const mias = { destinoId: req.user.id, id: { notIn: ocultos } };
+
     const notificaciones = await prisma.notificacion.findMany({
-      where: { destinoId: req.user.id },
+      where: mias,
       orderBy: { createdAt: 'desc' },
       skip: (pagina - 1) * limite,
       take: limite,
     });
 
     const noLeidas = await prisma.notificacion.count({
-      where: { destinoId: req.user.id, leida: false },
+      where: { ...mias, leida: false },
     });
 
     res.json({ notificaciones, noLeidas });

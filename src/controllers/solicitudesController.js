@@ -3,7 +3,7 @@ const { validationResult } = require('express-validator');
 
 const { AppError } = require('../utils/AppError');
 const { generarCodigo, limpiarUrlsFotos } = require('../utils/helpers');
-const { notificarTecnicos, notificarUsuario, notificarTecnico } = require('../services/notificacionService');
+const { notificarTecnicos, notificarUsuario, notificarTecnico, actualizarAvisosDeTrabajo } = require('../services/notificacionService');
 const { calcularDistanciaKm } = require('../utils/geo');
 const { ocultarDatosCliente } = require('../utils/direccion');
 const { TRABAJOS_SEC, RUBROS_SEC, secVigente } = require('../utils/sec');
@@ -413,6 +413,7 @@ exports.elegirTecnico = async (req, res, next) => {
       cuerpo: `${actualizada.usuario.nombre} te seleccionó para "${solicitud.trabajo}"`,
       solicitudId: solicitud.id,
     });
+    await actualizarAvisosDeTrabajo(solicitud.id); // ya no está disponible para los demás
 
     res.json({ message: 'Técnico asignado', solicitud: actualizada });
   } catch (err) {
@@ -1533,6 +1534,7 @@ exports.cancelar = async (req, res, next) => {
       });
       throw e;
     }
+    await actualizarAvisosDeTrabajo(solicitud.id); // el aviso de "Nuevo trabajo" ya no vale
 
     // El cargo de visita sale de lo que pagó el cliente. Cuando cancela el cliente, el
     // técnico recibe los $5.000 y el resto es la comisión de FixYa. Si es todo para FixYa

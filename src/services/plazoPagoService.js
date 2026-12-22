@@ -1,6 +1,6 @@
 const prisma = require('../lib/prisma');
 const { revisarCobroPendiente } = require('./cobrosService');
-const { notificarUsuario, notificarTecnico } = require('./notificacionService');
+const { notificarUsuario, notificarTecnico, actualizarAvisosDeTrabajo } = require('./notificacionService');
 const { PLAZO_PAGO_MIN } = require('../utils/plazos');
 
 // Si no se puede saber si un cargo a tarjeta se hizo, se espera hasta este tope
@@ -30,6 +30,7 @@ async function liberarSinPago(io, s) {
     return true;
   });
   if (!liberada) return;
+  await actualizarAvisosDeTrabajo(s.id); // vuelve a estar disponible
 
   await notificarUsuario(io, s.usuarioId, {
     tipo: 'plazo_pago_vencido',
