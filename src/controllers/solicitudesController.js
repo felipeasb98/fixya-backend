@@ -375,10 +375,6 @@ exports.elegirTecnico = async (req, res, next) => {
       throw new AppError('La oferta de este técnico venció: ya pasó la hora a la que podía llegar. Elige a otro.', 409);
     }
 
-    // Pudo tomar otro trabajo inmediato después de postular a este
-    if (!solicitud.agendado && (await tecnicosOcupados([tecnicoId])).has(tecnicoId)) {
-      throw new AppError('Ese técnico acaba de tomar otro trabajo. Elige a otro.', 409);
-    }
     if ((await tecnicosSuspendidos([tecnicoId])).has(tecnicoId)) {
       throw new AppError('Ese técnico ya no está disponible. Elige a otro.', 409);
     }
@@ -386,24 +382,39 @@ exports.elegirTecnico = async (req, res, next) => {
     const cuenta = await prisma.tecnico.findUnique({ where: { id: tecnicoId }, select: { activo: true } });
     if (!cuenta?.activo) throw new AppError('Ese técnico ya no está disponible. Elige a otro.', 409);
 
-    // Actualizar solicitud
-    const actualizada = await prisma.solicitud.update({
-      where: { id: solicitud.id },
-      data: {
-        tecnicoId,
-        estado: 'CONFIRMADO',
-        elegidoAt: new Date(), // desde aquí corre el plazo para pagar
-        postulaciones: {
-          updateMany: {
-            where: { tecnicoId },
-            data: { estado: 'aceptada' },
+    // Se revisa y se guarda con el pedido y el técnico bloqueados: dos clientes que eligen a la
+    // vez al mismo técnico pasan de a uno, y un pedido recién cancelado o ya asignado no cambia
+    const actualizada = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "solicitudes" WHERE "id" = ${solicitud.id} FOR NO KEY UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "tecnicos" WHERE "id" = ${tecnicoId} FOR NO KEY UPDATE`;
+
+      const vigente = await tx.solicitud.findUnique({ where: { id: solicitud.id }, select: { estado: true } });
+      if (!['PENDIENTE', 'CON_POSTULANTES'].includes(vigente?.estado)) {
+        throw new AppError('Esta solicitud ya no acepta cambios', 409);
+      }
+      // Pudo tomar otro trabajo inmediato después de postular a este
+      if (!solicitud.agendado && (await tecnicosOcupados([tecnicoId], tx)).has(tecnicoId)) {
+        throw new AppError('Ese técnico acaba de tomar otro trabajo. Elige a otro.', 409);
+      }
+
+      return tx.solicitud.update({
+        where: { id: solicitud.id },
+        data: {
+          tecnicoId,
+          estado: 'CONFIRMADO',
+          elegidoAt: new Date(), // desde aquí corre el plazo para pagar
+          postulaciones: {
+            updateMany: {
+              where: { tecnicoId },
+              data: { estado: 'aceptada' },
+            },
           },
         },
-      },
-      include: {
-        tecnico: { select: { nombre: true } },
-        usuario: { select: { nombre: true } },
-      },
+        include: {
+          tecnico: { select: { nombre: true } },
+          usuario: { select: { nombre: true } },
+        },
+      });
     });
 
     // Notificar al técnico elegido en tiempo real
