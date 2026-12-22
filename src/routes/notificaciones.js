@@ -10,14 +10,15 @@ const { AppError } = require('../utils/AppError');
 // GET /api/notificaciones — Mis notificaciones
 router.get('/', authenticate, async (req, res, next) => {
   try {
-    const { page = 1, limit = 20 } = req.query;
-    const skip = (parseInt(page) - 1) * parseInt(limit);
+    // Página y tamaño acotados: antes un limit enorme (o no numérico) llegaba tal cual a la base
+    const pagina = Math.max(parseInt(req.query.page) || 1, 1);
+    const limite = Math.min(Math.max(parseInt(req.query.limit) || 20, 1), 100);
 
     const notificaciones = await prisma.notificacion.findMany({
       where: { destinoId: req.user.id },
       orderBy: { createdAt: 'desc' },
-      skip,
-      take: parseInt(limit),
+      skip: (pagina - 1) * limite,
+      take: limite,
     });
 
     const noLeidas = await prisma.notificacion.count({
