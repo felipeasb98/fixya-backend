@@ -4,8 +4,9 @@ const { body } = require('express-validator');
 const authController = require('../controllers/authController');
 const { authenticate } = require('../middlewares/authenticate');
 const { BANCOS, TIPOS_CUENTA, soloDigitos } = require('../utils/cuentas');
+const { OPCIONES_EMAIL } = require('../utils/email');
 
-const emailVal = body('email').isEmail().normalizeEmail({ gmail_remove_dots: false }).withMessage('Email invalido');
+const emailVal = body('email').isEmail().normalizeEmail(OPCIONES_EMAIL).withMessage('Email invalido');
 const passVal = body('password').isLength({ min: 8 }).withMessage('Minimo 8 caracteres');
 
 router.post('/registro/usuario', [

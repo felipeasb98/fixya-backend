@@ -6,6 +6,7 @@ const ticketsController = require('../controllers/ticketsController');
 const { authenticate } = require('../middlewares/authenticate');
 const { soloRol } = require('../middlewares/soloRol');
 const { AppError } = require('../utils/AppError');
+const { OPCIONES_EMAIL } = require('../utils/email');
 const prisma = require('../lib/prisma');
 
 function soloAdmin(req, _res, next) {
@@ -13,7 +14,7 @@ function soloAdmin(req, _res, next) {
   next();
 }
 
-const emailVal = body('email').isEmail().normalizeEmail({ gmail_remove_dots: false }).withMessage('Email invalido');
+const emailVal = body('email').isEmail().normalizeEmail(OPCIONES_EMAIL).withMessage('Email invalido');
 const passVal = body('password').isLength({ min: 8 }).withMessage('Minimo 8 caracteres');
 
 router.post('/login', [
