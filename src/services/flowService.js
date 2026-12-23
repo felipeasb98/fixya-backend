@@ -63,7 +63,7 @@ async function crearPago({ commerceOrder, amount, subject, email, urlConfirmacio
   });
 
   if (data.code && data.code !== 0) {
-    throw new Error(data.message || 'Error al crear pago en Flow');
+    throw new AppError(data.message || 'Error al crear pago en Flow', 502);
   }
 
   return {

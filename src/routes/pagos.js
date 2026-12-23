@@ -339,15 +339,15 @@ router.get('/historial', authenticate, async (req, res, next) => {
     // Cuenta igual lo que confirmó el cliente y lo que se confirmó solo por plazo
     const confirmadoDesde = (fecha) => pagos.filter(p => {
       const confirmadoAt = p.solicitud?.clienteConfirmoAt || p.solicitud?.confirmacionAutomaticaAt;
-      return p.estado !== 'REEMBOLSADO' && p.estado !== 'PENDIENTE' &&
+      return p.estado !== 'REEMBOLSADO' && p.estado !== 'PENDIENTE' && p.tipo !== 'saldo_reclamo' &&
         confirmadoAt && new Date(confirmadoAt) >= fecha;
     });
     const confirmadosHoy = confirmadoDesde(inicioHoy);
     const confirmadosSemana = confirmadoDesde(inicioSemana);
-    // El cargo de visita es plata del técnico aunque el trabajo no se haya hecho: suma en
-    // la semana, pero no cuenta como trabajo de hoy
+    // El cargo de visita y el saldo de un reclamo son plata del técnico aunque no haya
+    // trabajo confirmado: suman en la semana, pero no cuentan como trabajo de hoy
     const visitasSemana = rol === 'tecnico'
-      ? pagos.filter(p => p.tipo === 'cargo_visita' && p.estado === 'LIBERADO' && p.liberadoAt && p.liberadoAt >= inicioSemana)
+      ? pagos.filter(p => (p.tipo === 'cargo_visita' || p.tipo === 'saldo_reclamo') && p.estado === 'LIBERADO' && p.liberadoAt && p.liberadoAt >= inicioSemana)
       : [];
     const pendientes = pagos.filter(p => p.estado === 'EN_ESCROW');
     const liberados = pagos.filter(p => p.estado === 'LIBERADO');

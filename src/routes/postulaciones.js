@@ -13,6 +13,7 @@ const { solicitudesVetadas } = require('../utils/vetos');
 const { tecnicosOcupados, MSJ_OCUPADO } = require('../utils/ocupado');
 const { tecnicosSuspendidos, mensajeSuspendido } = require('../utils/sanciones');
 const { ofertaVencida } = require('../utils/plazos');
+const { contieneContacto, AVISO_CONTACTO } = require('../utils/contacto');
 const { direccionAproximada } = require('../utils/direccion');
 const { emitirAUsuario } = require('../services/socketService');
 
@@ -30,6 +31,8 @@ router.post('/', authenticate, soloRol('tecnico'), [
     if (!errors.isEmpty()) return res.status(422).json({ errors: errors.array() });
 
     const { solicitudId, mensaje } = req.body;
+    // El mensaje lo ve el cliente antes de elegir y pagar
+    if (contieneContacto(mensaje)) throw new AppError(AVISO_CONTACTO, 422);
     const tiempoEta = req.body.tiempoEta ? Number(req.body.tiempoEta) : undefined;
     const tecnicoId = req.user.id;
 

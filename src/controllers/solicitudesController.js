@@ -17,6 +17,8 @@ const { tecnicosOcupados } = require('../utils/ocupado');
 const { tecnicosSuspendidos, fallasVigentes, consecuenciaTexto } = require('../utils/sanciones');
 const { aplicarEscala } = require('../services/sancionesService');
 const { pagarAntesDe, ofertaVencida } = require('../utils/plazos');
+const { contieneContacto, AVISO_CONTACTO } = require('../utils/contacto');
+const { chatAbierto, AVISO_CHAT_CERRADO } = require('../utils/chat');
 
 
 
@@ -41,6 +43,8 @@ exports.crear = async (req, res, next) => {
     const pedido = validarPedido({ trabajo, urgencia, agendado, moBase, matEstimado, totalEstimado });
     const rubro = await prisma.rubro.findUnique({ where: { nombre: pedido.rubro } });
     if (!rubro) throw new AppError('Rubro no encontrado', 404);
+    // La descripción la ven los técnicos antes de que se pague
+    if (contieneContacto(descripcion)) throw new AppError(AVISO_CONTACTO, 422);
 
     // Crear la solicitud
     const solicitud = await prisma.solicitud.create({
@@ -200,7 +204,10 @@ exports.disponibles = async (req, res, next) => {
 // ─────────────────────────────────────────────
 exports.chatHistorial = async (req, res, next) => {
   try {
-    const s = await prisma.solicitud.findUnique({ where: { id: req.params.id }, select: { usuarioId: true, tecnicoId: true } });
+    const s = await prisma.solicitud.findUnique({
+      where: { id: req.params.id },
+      select: { usuarioId: true, tecnicoId: true, estado: true, pagos: { select: { escrowAt: true } } },
+    });
     if (!s) throw new AppError('Solicitud no encontrada', 404);
     const participa = (req.user.rol === 'usuario' && s.usuarioId === req.user.id)
                    || (req.user.rol === 'tecnico' && s.tecnicoId === req.user.id);
@@ -212,7 +219,12 @@ exports.chatHistorial = async (req, res, next) => {
       take: 300,
       select: { id: true, autorRol: true, texto: true, createdAt: true },
     });
-    res.json({ mensajes: mensajes.map(m => ({ id: m.id, autorRol: m.autorRol, texto: m.texto, creadoAt: m.createdAt })) });
+    res.json({
+      // `aviso` solo cuando todavía no se puede escribir
+      habilitado: chatAbierto(s),
+      aviso: chatAbierto(s) ? null : AVISO_CHAT_CERRADO,
+      mensajes: mensajes.map(m => ({ id: m.id, autorRol: m.autorRol, texto: m.texto, creadoAt: m.createdAt })),
+    });
   } catch (err) { next(err); }
 };
 
@@ -713,12 +725,9 @@ exports.responderDisputaTecnico = async (req, res, next) => {
 // ─────────────────────────────────────────────
 // Lógica compartida: aplicar la resolución de soporte sobre
 // una disputa abierta.
-// ⚠️ Limitación actual: un reembolso parcial o total deja al
-// técnico sin recibir nada de este pago — Flow reembolsa desde
-// la transacción original al cliente, y hoy no existe un
-// mecanismo de payout directo al técnico para cubrir la
-// diferencia (ver backlog "Flow Payouts"). Si se necesita
-// compensarlo parcialmente, debe hacerse manualmente por ahora.
+// En un reembolso parcial el técnico se queda con el saldo
+// (total - devuelto - comisión FixYa): queda como un pago
+// 'saldo_reclamo' LIBERADO, que soporte transfiere como los demás.
 // ─────────────────────────────────────────────
 async function aplicarResolucionDisputa(io, solicitudId, resolucion, montoReembolso, decididoPor) {
   if (!['liberar', 'reembolso_total', 'reembolso_parcial'].includes(resolucion)) {
@@ -798,8 +807,29 @@ async function aplicarResolucionDisputa(io, solicitudId, resolucion, montoReembo
       if (!r.automatico) porAceptar = true;
       falta -= parte;
     }
-    // En un reembolso (total o parcial) el técnico no recibe ninguno de los pagos
+    // Los pagos originales quedan devueltos; el saldo del técnico va en un pago aparte
     await prisma.pago.update({ where: { id: pago.id }, data: { estado: 'REEMBOLSADO', ...campos } });
+  }
+
+  // FixYa conserva su comisión completa; si lo que queda no alcanza, el técnico no recibe nada
+  const queda = Math.round(retenido - monto);
+  const comision = Math.min(queda, Math.round(pagos.reduce((suma, p) => suma + (p.comisionMonto || 0), 0)));
+  const saldoTecnico = queda - comision;
+  if (saldoTecnico > 0) {
+    await prisma.pago.create({
+      data: {
+        solicitudId: solicitud.id,
+        tecnicoId: solicitud.tecnicoId,
+        monto: queda,
+        comisionPct: pagos[0].comisionPct,
+        comisionMonto: comision,
+        montoTecnico: saldoTecnico,
+        metodo: 'flow',
+        tipo: 'saldo_reclamo',
+        estado: 'LIBERADO',
+        liberadoAt: new Date(),
+      },
+    });
   }
 
   const actualizada = await prisma.solicitud.update({
@@ -813,7 +843,13 @@ async function aplicarResolucionDisputa(io, solicitudId, resolucion, montoReembo
     cuerpo: `Devolución de $${Math.round(monto).toLocaleString('es-CL')} en proceso. ${porAceptar ? AVISO_ACEPTAR_REEMBOLSO : AVISO_DEVUELTO_TARJETA}`,
     solicitudId: solicitud.id,
   });
-  await notificarTecnico(io, solicitud.tecnicoId, {
+  // Al técnico no se le muestra cuánto pagó ni cuánto recibe de vuelta el cliente
+  await notificarTecnico(io, solicitud.tecnicoId, saldoTecnico > 0 ? {
+    tipo: 'disputa_resuelta',
+    titulo: 'Disputa resuelta',
+    cuerpo: `FixYa revisó el caso y devolvió parte del pago al cliente. Tu saldo de $${saldoTecnico.toLocaleString('es-CL')} quedó liberado. Te lo transferiremos a tu cuenta registrada.`,
+    solicitudId: solicitud.id,
+  } : {
     tipo: 'disputa_resuelta',
     titulo: 'Disputa resuelta a favor del cliente',
     cuerpo: 'FixYa revisó el caso y se reembolsó al cliente. No recibirás el pago de este trabajo.',
@@ -884,6 +920,8 @@ exports.solicitarModTarifa = async (req, res, next) => {
 
     const { moModificada, motivoModTarifa, fotoDificultad } = req.body;
     const solicitud = await getSolicitudTecnico(req.params.id, req.user.id);
+    // El motivo lo lee el cliente
+    if (contieneContacto(motivoModTarifa)) throw new AppError(AVISO_CONTACTO, 422);
 
     if (solicitud.estado !== 'EN_TRABAJO') throw new AppError('Solo puedes modificar tarifa durante el trabajo', 409);
     // Uno a la vez, y ninguno después de uno aceptado (el adicional se cobra una sola vez

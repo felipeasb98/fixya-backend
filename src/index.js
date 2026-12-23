@@ -48,8 +48,6 @@ initSocket(io);
 app.use(helmet());
 app.use(cors({ origin: FRONTEND_ORIGIN, credentials: true }));
 app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true }));
 app.use((req, _res, next) => { req.io = io; next(); });
 
 // Límite estricto solo para login / registro / recuperar contraseña. Renovar
@@ -65,7 +63,13 @@ app.use('/api/pagos/cobrar-tarjeta', rateLimiter({ max: 15, windowMs: 15 * 60 * 
 // Fotos: antes del límite general — una pantalla con varias fotos (o soporte
 // revisando disputas) no debe gastar el cupo de 200 consultas del usuario.
 app.use('/api/fotos', rateLimiter({ max: 1000, windowMs: 15 * 60 * 1000 }), fotosRoutes);
-app.use('/api', rateLimiter({ max: 200, windowMs: 15 * 60 * 1000 }));
+app.use('/api', rateLimiter({ max: 200, maxConSesion: 600, windowMs: 15 * 60 * 1000 }));
+
+// El cuerpo se lee después de los límites, y es chico: solo el registro de técnico
+// manda archivos grandes en JSON (cédula y certificado). Las fotos van por /upload
+app.use('/api/auth/registro/tecnico', express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '200kb' }));
+app.use(express.urlencoded({ extended: true, limit: '200kb' }));
 
 app.use('/api/auth', authRoutes);
 app.use('/api/usuarios', usuariosRoutes);
@@ -86,6 +90,9 @@ app.get('/health', (_req, res) => {
 
 app.use((_req, res) => res.status(404).json({ error: 'Ruta no encontrada' }));
 app.use(errorHandler);
+
+// Una tarea que falla sin atrapar no debe botar el servidor: queda en el log
+process.on('unhandledRejection', (motivo) => console.error('[sin atrapar]', motivo?.stack || motivo));
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {

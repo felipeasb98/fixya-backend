@@ -1,10 +1,14 @@
 const { verifyAccessToken } = require('../utils/jwt');
 const prisma = require('../lib/prisma');
 const { sesionCerrada } = require('../utils/sesiones');
+const { contieneContacto, AVISO_CONTACTO } = require('../utils/contacto');
+const { chatAbierto, AVISO_CHAT_CERRADO } = require('../utils/chat');
 
 const connectedUsers   = new Map();
 const connectedTecnicos = new Map();
 let _io;
+const MAX_AVISOS_POR_MINUTO = 300;
+const MAX_CONEXIONES_POR_CUENTA = 10;
 
 function initSocket(io) {
   _io = io;
@@ -34,16 +38,28 @@ function initSocket(io) {
 
     const map = userRol === 'tecnico' ? connectedTecnicos : connectedUsers;
     if (!map.has(userId)) map.set(userId, new Set());
+    // Una cuenta no necesita decenas de conexiones abiertas a la vez
+    if (map.get(userId).size >= MAX_CONEXIONES_POR_CUENTA) return socket.disconnect(true);
     map.get(userId).add(socket.id);
     socket.join(userRol + ':' + userId);
+
+    // Tope de avisos por conexión: los que pasen se descartan (cada uno puede costar una consulta)
+    let desde = Date.now(), recibidos = 0;
+    socket.use((_evento, next) => {
+      if (Date.now() - desde > 60000) { desde = Date.now(); recibidos = 0; }
+      if (++recibidos <= MAX_AVISOS_POR_MINUTO) next();
+    });
 
     // GPS del técnico. Solo se emite a la sala de un pedido que tiene asignado: antes
     // cualquier técnico podía mandar posiciones falsas a la sala de cualquier cliente.
     // El resultado se recuerda un rato por conexión para no consultar la base en cada punto.
     const trabajos = new Map();
-    socket.on('tecnico:gps', async ({ lat, lng, solicitudId } = {}) => {
+    // Lo que llega por el socket no es de fiar: un dato mal formado, leído fuera del
+    // try, botaba el servidor completo
+    socket.on('tecnico:gps', async (payload) => {
       try {
         if (userRol !== 'tecnico') return;
+        const { lat, lng, solicitudId } = payload || {};
         if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
         updateTecnicoGPS(userId, lat, lng);
         if (typeof solicitudId !== 'string' || !solicitudId) return;
@@ -57,6 +73,7 @@ function initSocket(io) {
     // Unirse a sala de solicitud (con validación de acceso)
     socket.on('solicitud:join', async (solicitudId) => {
       try {
+        if (typeof solicitudId !== 'string') return;
         const solicitud = await prisma.solicitud.findUnique({
           where: { id: solicitudId },
           select: {
@@ -79,13 +96,13 @@ function initSocket(io) {
     });
 
     socket.on('solicitud:leave', (solicitudId) => {
-      socket.leave('solicitud:' + solicitudId);
+      if (typeof solicitudId === 'string') socket.leave('solicitud:' + solicitudId);
     });
 
     // Chat cliente ↔ técnico. Antes el servidor no hacía nada con este evento y
     // los mensajes nunca llegaban al otro teléfono.
-    //  · solo participantes del trabajo, y solo con el pago en escrow (antes del
-    //    pago el técnico no debe poder contactar al cliente por fuera de FixYa)
+    //  · solo participantes del trabajo, con el pago en escrow y desde que el
+    //    técnico va en camino; no se pueden enviar teléfonos ni direcciones
     //  · se guarda en mensajes_chat y se envía a la sala personal del otro
     socket.on('chat:mensaje', async (payload = {}, ack) => {
       const responder = (r) => { if (typeof ack === 'function') ack(r); };
@@ -107,9 +124,8 @@ function initSocket(io) {
         const esCliente = userRol === 'usuario' && s && s.usuarioId === userId;
         const esTecnico = userRol === 'tecnico' && s && s.tecnicoId === userId;
         if (!esCliente && !esTecnico) return responder({ ok: false, error: 'No participas en este trabajo' });
-        if (!s.pagos.some(p => p.escrowAt) || !['CONFIRMADO', 'EN_CAMINO', 'EN_TRABAJO'].includes(s.estado)) {
-          return responder({ ok: false, error: 'El chat se habilita cuando el trabajo está pagado y en curso' });
-        }
+        if (!chatAbierto(s)) return responder({ ok: false, error: AVISO_CHAT_CERRADO });
+        if (contieneContacto(texto)) return responder({ ok: false, error: AVISO_CONTACTO });
 
         const msg = await prisma.mensajeChat.create({ data: { solicitudId, autorRol: userRol, autorId: userId, texto } });
         const data = { id: msg.id, solicitudId, autorRol: userRol, texto, creadoAt: msg.createdAt };
