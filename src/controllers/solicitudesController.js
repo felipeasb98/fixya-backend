@@ -913,10 +913,29 @@ exports.solicitarModTarifa = async (req, res, next) => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) return res.status(422).json({ errors: errors.array() });
 
-    const { moModificada, motivoModTarifa, fotoDificultad } = req.body;
+    const { fotoDificultad, valorBoleta } = req.body;
+    let { moModificada, motivoModTarifa } = req.body;
     const solicitud = await getSolicitudTecnico(req.params.id, req.user.id);
     // El motivo lo lee el cliente
     if (contieneContacto(motivoModTarifa)) throw new AppError(AVISO_CONTACTO, 422);
+
+    // Repuesto de mayor valor (2026-12-22): el precio ya incluye los materiales, así que
+    // con la boleta se cobra solo la diferencia. La cuenta la hace el servidor para que el
+    // cobro cuadre con las cifras que ve el cliente
+    const esRepuesto = /^Repuesto de mayor valor/i.test(motivoModTarifa);
+    if (valorBoleta !== undefined) {
+      const incluido = Math.round(solicitud.matEstimado || 0);
+      const boleta = Math.round(Number(valorBoleta));
+      const clp = (n) => '$' + n.toLocaleString('es-CL');
+      if (!incluido) throw new AppError('El precio de este trabajo no incluye materiales', 422);
+      if (!(boleta > incluido)) throw new AppError(`La boleta debe ser mayor que lo que ya incluye el precio (${clp(incluido)})`, 422);
+      moModificada = (solicitud.moBase || 0) + boleta - incluido;
+      const detalle = esRepuesto ? motivoModTarifa.split(' — ').slice(1).join(' — ') : motivoModTarifa;
+      motivoModTarifa = `Repuesto de mayor valor: boleta de ${clp(boleta)}, el precio incluía ${clp(incluido)}`
+        + (detalle ? ` — ${detalle}` : '');
+    } else if (esRepuesto) {
+      throw new AppError('Falta el valor de la boleta', 422);
+    }
 
     if (solicitud.estado !== 'EN_TRABAJO') throw new AppError('Solo puedes modificar tarifa durante el trabajo', 409);
     // Uno a la vez, y ninguno después de uno aceptado (el adicional se cobra una sola vez

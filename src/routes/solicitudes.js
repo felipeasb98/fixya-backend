@@ -44,6 +44,7 @@ router.post('/:id/reportar-faltante', authenticate, soloRol('usuario'), [
 
 router.post('/:id/mod-tarifa', authenticate, soloRol('tecnico'), [
   body('moModificada').isFloat({ min: 0 }),
+  body('valorBoleta').optional().isInt({ min: 1, max: 2000000 }).withMessage('El valor de la boleta no es válido'),
   body('motivoModTarifa').trim().notEmpty().isLength({ max: 1000 }).withMessage('El motivo es demasiado largo (máximo 1000 caracteres)'),
 ], ctrl.solicitarModTarifa);
 
