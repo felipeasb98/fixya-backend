@@ -243,13 +243,13 @@ exports.misTrabajos = async (req, res, next) => {
       orderBy: [{ fechaAgendada: 'asc' }, { createdAt: 'asc' }],
       include: {
         rubro: true,
-        usuario: { select: { nombre: true, telefono: true } },
+        usuario: { select: { nombre: true } },
         pagos: { select: { tipo: true, estado: true, escrowAt: true } },
       },
     });
 
-    // Igual que en obtener(): la dirección exacta y el teléfono solo si el
-    // pago ya entró (escrowAt se fija al confirmarse el pago).
+    // Igual que en obtener(): la dirección exacta solo si el pago ya entró
+    // (escrowAt se fija al confirmarse el pago).
     const trabajos = solicitudes.map(s => {
       const pagado = s.pagos.some(p => p.escrowAt);
       return { ...(pagado ? s : ocultarDatosCliente(s)), pagado, pagarAntesDe: pagarAntesDe(s) };
@@ -269,10 +269,10 @@ exports.obtener = async (req, res, next) => {
     const solicitud = await prisma.solicitud.findUnique({
       where: { id: req.params.id },
       include: {
-        usuario: { select: { nombre: true, telefono: true, avatarUrl: true } },
+        usuario: { select: { nombre: true, avatarUrl: true } },
         tecnico: {
           select: {
-            nombre: true, avatarUrl: true, telefono: true,
+            nombre: true, avatarUrl: true,
             ratingPromedio: true, totalRatings: true, trabajosCompletados: true,
             secVerificado: true, plan: true,
           },
@@ -332,11 +332,6 @@ exports.obtener = async (req, res, next) => {
     if (esCliente) solicitud.pagarAntesDe = pagarAntesDe(solicitud);
     if (esCliente) solicitud.cargoVisitaCliente = cargoCliente(solicitud.pagos);
 
-    // Simétrico: el cliente recibe el teléfono del técnico solo con el pago ya en escrow
-    if (rol === 'usuario' && solicitud.tecnico && !solicitud.pagos.some(p => p.escrowAt)) {
-      delete solicitud.tecnico.telefono;
-    }
-
     // Referencias del procesador de pago: el técnico no las usa (confirmarPago ya
     // filtra la respuesta de Flow y no guarda datos de quien pagó). El token de la
     // devolución no sale a ninguna app, y lo devuelto al cliente no es del técnico.
@@ -346,7 +341,7 @@ exports.obtener = async (req, res, next) => {
       solicitud.pagos = solicitud.pagos.map(({ proveedorData, proveedorId, reembolsoEstado, reembolsoMonto, ...p }) => p);
     }
 
-    // El técnico recibe la dirección exacta y el teléfono del cliente solo si
+    // El técnico recibe la dirección exacta del cliente solo si
     // está asignado y el pago ya entró (escrowAt se fija al confirmarse el pago).
     if (rol === 'tecnico') {
       // En una solicitud cancelada el técnico deja de ver la dirección y el teléfono
@@ -1448,7 +1443,7 @@ async function distanciaAlCancelar(solicitud, enviada) {
 // Devuelve en Flow lo retenido, menos el cargo de visita. Si falla la primera
 // devolución no se ha movido nada y se aborta; si falla una posterior se sigue y
 // queda anotada como pendiente para soporte.
-async function devolverPagos(solicitud, cargoVisita) {
+async function devolverPagos(solicitud, cargoVisita, concepto = 'Cargo de visita') {
   const retenidos = solicitud.pagos
     .filter(p => p.estado === 'EN_ESCROW')
     .sort((a, b) => (a.tipo === 'inicial' ? -1 : b.tipo === 'inicial' ? 1 : 0));
@@ -1469,7 +1464,7 @@ async function devolverPagos(solicitud, cargoVisita) {
       try {
         // Lo que se retiene (cargo de visita) se puede cobrar aparte a la tarjeta
         const aparte = descuento > 0 && tarjetaDe(solicitud.usuario)
-          ? { customerId: solicitud.usuario.flowCustomerId, subject: `FixYa · Cargo de visita · ${solicitud.trabajo} · ${solicitud.codigo}` }
+          ? { customerId: solicitud.usuario.flowCustomerId, subject: `FixYa · ${concepto} · ${solicitud.trabajo} · ${solicitud.codigo}` }
           : null;
         const r = await devolver(pago, { amount: monto, receiverEmail: solicitud.usuario.email, aparte });
         ok = r.ok;
@@ -1574,7 +1569,7 @@ exports.cancelar = async (req, res, next) => {
     let pendiente = 0;
     let porAceptar = false;
     try {
-      ({ reembolsado, pendiente, porAceptar } = await devolverPagos(solicitud, r.cargoVisita));
+      ({ reembolsado, pendiente, porAceptar } = await devolverPagos(solicitud, r.cargoVisita, r.soloComision ? 'Gastos operativos' : undefined));
     } catch (e) {
       await prisma.solicitud.update({
         where: { id: solicitud.id },
@@ -1662,7 +1657,7 @@ exports.cancelar = async (req, res, next) => {
       return res.json({ message: 'Trabajo cancelado', cargoVisita: r.cargoTecnico });
     }
     const message = r.cargoVisita
-      ? `Solicitud cancelada. Cargo de visita ${pesos(r.cargoVisita)}, devolución ${pesos(reembolsado)}.`
+      ? `Solicitud cancelada. ${r.soloComision ? 'Gastos operativos' : 'Cargo de visita'} ${pesos(r.cargoVisita)}, devolución ${pesos(reembolsado)}.`
       : reembolsado ? `Solicitud cancelada. Te devolvemos ${pesos(reembolsado)}.` : 'Solicitud cancelada';
     res.json({ message: message + avisoAceptar + avisoPendiente, cargoVisita: r.cargoVisita, reembolsado, reembolsoPendiente: pendiente });
   } catch (err) {
