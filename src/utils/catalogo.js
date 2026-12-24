@@ -23,7 +23,7 @@ const TRABAJOS = [
   ['gasfiteria', 'Fuga en flexibles o conexiones', 21000, 4500, 'full'],
   ['gasfiteria', 'Reparación de llave con goteras', 25000, 5000, 'asap'],
   ['gasfiteria', 'Problema con descarga de WC', 25000, 6000, 'asap'],
-  ['gasfiteria', 'Cambio de flotador de WC', 20000, 4000, 'asap'],
+  ['gasfiteria', 'Cambio de flotador de WC', 20000, 8000, 'asap'],
   ['gasfiteria', 'Cambio de sifón', 21000, 4500, 'asap'],
   ['gasfiteria', 'Cambio de grifería existente', 34000, 8000, 'asap'],
   ['gasfiteria', 'Sellado de filtraciones en uniones visibles', 25000, 4000, 'asap'],
@@ -38,8 +38,8 @@ const TRABAJOS = [
   ['electricidad', 'Diagnóstico eléctrico (sin obras)', 39500, 0, 'asap'],
 
   ['cerrajeria', 'Apertura de emergencia (sin daño)', 47000, 0, 'full'],
-  ['cerrajeria', 'Cambio de bombín / cilindro', 29000, 7000, 'full'],
-  ['cerrajeria', 'Cambio o instalación de cerradura', 37000, 14000, 'full'],
+  ['cerrajeria', 'Cambio de bombín / cilindro', 29000, 14000, 'full'],
+  ['cerrajeria', 'Cambio o instalación de cerradura', 37000, 20000, 'full'],
   ['cerrajeria', 'Reparación de cerradura', 29000, 4000, 'full'],
   ['cerrajeria', 'Ajuste de puerta que no cierra bien', 21000, 1500, 'full'],
 
