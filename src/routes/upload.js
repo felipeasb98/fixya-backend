@@ -14,7 +14,8 @@ const BASE_URL = (process.env.BACKEND_URL || 'https://fixya-backend-production.u
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 8 * 1024 * 1024 }, // 8MB max
+  // La app manda una foto y el campo "tipo"; el resto de los topes frena peticiones armadas para botar el servidor
+  limits: { fileSize: 8 * 1024 * 1024, files: 4, fields: 5, parts: 10, fieldSize: 1000, fieldNameSize: 100, fieldNestingDepth: 1, fieldArrayIndexLimit: 4 },
   fileFilter: (_req, file, cb) => {
     if (!MIME_PERMITIDOS.includes(file.mimetype)) {
       return cb(new AppError('Solo se permiten imágenes JPG, PNG o WEBP', 422));
