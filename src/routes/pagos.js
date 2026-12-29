@@ -352,11 +352,14 @@ router.get('/historial', authenticate, async (req, res, next) => {
     const pendientes = pagos.filter(p => p.estado === 'EN_ESCROW');
     const liberados = pagos.filter(p => p.estado === 'LIBERADO');
 
+    // Se cuentan trabajos, no cobros: uno con adicional sigue siendo un solo trabajo
+    const trabajos = (lista) => new Set(lista.map(p => p.solicitudId)).size;
+
     const resumen = {
       totalGanado:    liberados.reduce((s, p) => s + montoDe(p), 0),
-      hoy:            { count: confirmadosHoy.length, monto: confirmadosHoy.reduce((s, p) => s + montoDe(p), 0) },
+      hoy:            { count: trabajos(confirmadosHoy), monto: confirmadosHoy.reduce((s, p) => s + montoDe(p), 0) },
       semana:         { monto: [...confirmadosSemana, ...visitasSemana].reduce((s, p) => s + montoDe(p), 0) },
-      pendientes:     { count: pendientes.length, monto: pendientes.reduce((s, p) => s + montoDe(p), 0) },
+      pendientes:     { count: trabajos(pendientes), monto: pendientes.reduce((s, p) => s + montoDe(p), 0) },
       totalPendiente: pendientes.reduce((s, p) => s + montoDe(p), 0),
     };
 
